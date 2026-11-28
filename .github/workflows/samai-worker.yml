@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event.inputs.operation == 'stats' && 'samai-comment-stats' || 'samai-comment-worker' }}
+  group: samai-comment-worker
   cancel-in-progress: false
 
 jobs:
