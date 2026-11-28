@@ -28,14 +28,29 @@ def _text(name, fallback):
 class ThinkTank:
     def __init__(self, client=None):
         self.client = client
+        self._injected_client = client is not None
+        self._backup_client = None
 
-    def _client(self):
-        if self.client:
+    def _client(self, backup=False):
+        if self._injected_client:
             return self.client
+        if backup:
+            if not config.gemini_api_key_backup:
+                raise RuntimeError("Backup Gemini API key is not configured")
+            if self._backup_client is None:
+                self._backup_client = genai.Client(api_key=config.gemini_api_key_backup)
+            return self._backup_client
         if not config.gemini_api_key:
             raise RuntimeError("Gemini API key is not configured")
-        self.client = genai.Client(api_key=config.gemini_api_key)
+        if self.client is None:
+            self.client = genai.Client(api_key=config.gemini_api_key)
         return self.client
+
+    @staticmethod
+    def _quota_error(exc):
+        code = getattr(exc, "code", None)
+        message = str(exc).lower()
+        return code == 429 or "resource_exhausted" in message or "quota" in message
 
     def _generate(self, stage, prompt, schema, output_tokens=4000):
         use = db.usage_today()
@@ -48,13 +63,26 @@ class ThinkTank:
                 raise QuotaReached("Configured daily Gemini budget would be exceeded")
             try:
                 db.log_usage(stage, requests=1)
-                response = self._client().models.generate_content(
-                    model=config.model, contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json", response_schema=schema,
-                        temperature=0.35, max_output_tokens=output_tokens,
-                    ),
+                request_config = types.GenerateContentConfig(
+                    response_mime_type="application/json", response_schema=schema,
+                    temperature=0.35, max_output_tokens=output_tokens,
                 )
+                try:
+                    response = self._client().models.generate_content(
+                        model=config.model, contents=prompt, config=request_config,
+                    )
+                except Exception as primary_exc:
+                    if not config.gemini_api_key_backup or not self._quota_error(primary_exc):
+                        raise
+                    # A fallback is a second provider request, so keep it inside
+                    # the same daily request and token budget as the primary key.
+                    use = db.usage_today()
+                    if use["requests"] >= config.max_requests_day or use["tokens"] + estimated_tokens > config.max_tokens_day:
+                        raise QuotaReached("No daily Gemini budget remains for backup-key failover") from primary_exc
+                    db.log_usage(stage, requests=1)
+                    response = self._client(backup=True).models.generate_content(
+                        model=config.model, contents=prompt, config=request_config,
+                    )
                 usage = response.usage_metadata
                 inp = getattr(usage, "prompt_token_count", 0) if usage else 0
                 total = getattr(usage, "total_token_count", 0) if usage else 0

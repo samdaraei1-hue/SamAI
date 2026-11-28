@@ -28,6 +28,7 @@ class Config:
         self.instagram_token = os.getenv("INSTAGRAM_ACCESS_TOKEN", "").strip()
         self.instagram_user_id = os.getenv("INSTAGRAM_USER_ID", "").strip()
         self.gemini_api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        self.gemini_api_key_backup = os.getenv("GEMINI_API_KEY_BACKUP", "").strip()
         self.database_url = os.getenv("DATABASE_URL", "").strip()
         self.graph_base = os.getenv("INSTAGRAM_GRAPH_BASE", "https://graph.facebook.com/v27.0").rstrip("/")
         self.model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")

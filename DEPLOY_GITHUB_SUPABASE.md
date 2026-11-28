@@ -4,7 +4,7 @@ Supabase Cron is the clock. It asks GitHub Actions to run one cycle every 20 min
 
 ## One-time setup
 
-The four existing Actions secrets remain required: `DATABASE_URL`, `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID`, and `GEMINI_API_KEY`.
+The four existing Actions secrets remain required: `DATABASE_URL`, `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID`, and `GEMINI_API_KEY`. Optionally add `GEMINI_API_KEY_BACKUP` from a separate Google AI Studio project for failover when the primary Gemini project hits a provider quota limit. Both keys share SamAI's configured daily usage budget.
 
 Create a fine-grained GitHub personal access token with access only to the `SamAI` repository and **Actions: Read and write** permission. Add it as the repository Actions secret `SAMAI_GITHUB_DISPATCH_TOKEN`. Do not paste the token into chat or commit it.
 
