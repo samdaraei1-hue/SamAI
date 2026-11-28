@@ -211,7 +211,7 @@ class Database:
     def pending(self, limit=100):
         with self.connect() as db:
             from config import config
-            return [dict(r) for r in db.execute("SELECT c.*,m.caption FROM comments c JOIN media m ON m.id=c.media_id WHERE c.status IN ('pending','retry') AND c.source_timestamp>=? ORDER BY c.source_timestamp,c.created_at LIMIT ?", (config.comment_cutoff_utc, limit))]
+            return [dict(r) for r in db.execute("SELECT c.*,m.caption FROM comments c JOIN media m ON m.id=c.media_id WHERE c.status IN ('pending','retry') AND c.source_timestamp>=? ORDER BY CASE c.status WHEN 'pending' THEN 0 ELSE 1 END,c.source_timestamp,c.created_at LIMIT ?", (config.comment_cutoff_utc, limit))]
 
     def drafted(self, limit=100):
         with self.connect() as db:

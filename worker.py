@@ -176,7 +176,7 @@ class Worker:
         """Cap both comment count and estimated prompt size before tokenization."""
         chunks, current, chars = [], [], 0
         for item in items:
-            size = min(1600, len(item.get("text") or "")) + min(1200, len(item.get("caption") or "")) + min(4000, len(item.get("thread_context") or "")) + 160
+            size = min(1000, len(item.get("text") or "")) + min(700, len(item.get("caption") or "")) + min(1600, len(item.get("thread_context") or "")) + 160
             if current and (len(current) >= config.batch_size or chars + size > config.max_batch_chars):
                 chunks.append(current); current, chars = [], 0
             current.append(item); chars += size

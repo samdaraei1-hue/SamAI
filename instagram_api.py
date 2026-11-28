@@ -84,7 +84,7 @@ class InstagramAPI:
             # The media comments edge returns top-level comments. Their replies
             # are expanded separately and become individual work items.
             parent_id = str(comment["id"])
-            parent_text = (comment.get("text") or "").strip()
+            parent_text = (comment.get("text") or "").strip()[:700]
             expanded_replies = comment.get("replies")
             replies = self.replies(parent_id, existing=expanded_replies) if isinstance(expanded_replies, dict) else []
             chronological = sorted(
@@ -104,14 +104,14 @@ class InstagramAPI:
                     and normalize_timestamp(item.get("timestamp"))
                     and normalize_timestamp(item.get("timestamp")) <= reply_timestamp
                 ]
-                history = history[-6:]
+                history = history[-3:]
                 thread_parts = [f"کامنت اصلی: {parent_text}"]
                 if history:
                     thread_parts.append("پاسخ‌های قبلی در همین گفتگو:\n" + "\n".join(
-                        f"{'سام' if self.is_own(item) else 'مخاطب'}: {(item.get('text') or '').strip()}"
+                        f"{'سام' if self.is_own(item) else 'مخاطب'}: {(item.get('text') or '').strip()[:350]}"
                         for item in history
                     ))
-                reply["thread_context"] = "\n".join(thread_parts)[:4000]
+                reply["thread_context"] = "\n".join(thread_parts)[:1600]
                 yield reply
             if old_comment_boundary is not None and comments_seen >= old_comment_boundary + 49:
                 break
