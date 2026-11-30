@@ -1,0 +1,45 @@
+name: Encrypted Supabase database backup
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Create schema and data dumps
+        shell: bash
+        env:
+          SUPABASE_BACKUP_DB_URL: ${{ secrets.SUPABASE_BACKUP_DB_URL }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SUPABASE_BACKUP_DB_URL"
+          test -n "$BACKUP_ENCRYPTION_KEY"
+          npx --yes supabase@latest db dump --db-url "$SUPABASE_BACKUP_DB_URL" --file "$RUNNER_TEMP/schema.sql"
+          npx --yes supabase@latest db dump --db-url "$SUPABASE_BACKUP_DB_URL" --data-only --use-copy --file "$RUNNER_TEMP/data.sql"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/samai-db.tar.gz" schema.sql data.sql
+          umask 077
+          printf '%s' "$BACKUP_ENCRYPTION_KEY" > "$RUNNER_TEMP/backup-key"
+          gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/backup-key" \
+            --symmetric --cipher-algo AES256 --output "$RUNNER_TEMP/samai-db.tar.gz.gpg" "$RUNNER_TEMP/samai-db.tar.gz"
+          rm -f "$RUNNER_TEMP/schema.sql" "$RUNNER_TEMP/data.sql" "$RUNNER_TEMP/samai-db.tar.gz" "$RUNNER_TEMP/backup-key"
+
+      - name: Store encrypted backup for 7 days
+        uses: actions/upload-artifact@v4
+        with:
+          name: samai-supabase-backup-${{ github.run_id }}
+          path: ${{ runner.temp }}/samai-db.tar.gz.gpg
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Remove temporary backup files
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/schema.sql" "$RUNNER_TEMP/data.sql" "$RUNNER_TEMP/samai-db.tar.gz" "$RUNNER_TEMP/samai-db.tar.gz.gpg" "$RUNNER_TEMP/backup-key"

@@ -56,19 +56,33 @@ class Worker:
 
     def cycle(self, discover=True):
         settings = self._refresh_persistent_controls()
-        if config.emergency_stop or config.global_pause:
-            return {"found": 0, "processed": 0}
-        if config.daemon_mode and not settings.get("worker_enabled", True):
+        meta_allowed, _ = self.db.meta_gate()
+        if config.emergency_stop or config.global_pause or settings.get("meta_circuit_open") or not meta_allowed:
             return {"found": 0, "processed": 0}
         if not self.cycle_lock.acquire(blocking=False):
             return {"found": 0, "processed": 0}
+        lock_context = self.db.worker_lock()
+        lock_entered = False
         try:
-            self._recover_uncertain()
+            acquired = lock_context.__enter__()
+            lock_entered = True
+            if not acquired:
+                return {"found": 0, "processed": 0, "busy": True}
+            self.db.recover_interrupted_work(config.stale_worker_item_seconds)
+            self._recover_uncertain(limit=config.max_worker_items_per_cycle)
+            meta_allowed, _ = self.db.meta_gate()
+            if not meta_allowed:
+                return {"found": 0, "processed": 0, "paused": True}
             found = 0
+            if not self._process_webhook_events(limit=config.max_worker_items_per_cycle):
+                return {"found": 0, "processed": 0, "paused": True}
+            meta_allowed, _ = self.db.meta_gate()
+            if not meta_allowed:
+                return {"found": 0, "processed": 0, "paused": True}
             if discover:
                 for media in self.api.media():
                     settings = self._refresh_persistent_controls()
-                    if config.emergency_stop or config.global_pause or self._background_stopping() or (config.daemon_mode and not settings.get("worker_enabled", True)):
+                    if config.emergency_stop or config.global_pause or self._background_stopping():
                         break
                     self.db.save_media(media); found += 1
                     print(f"Scanning media item {found}...", flush=True)
@@ -81,7 +95,7 @@ class Worker:
                         # every comment during discovery.
                         if comments_seen == 1 or comments_seen % 25 == 0:
                             settings = self._refresh_persistent_controls()
-                        if config.emergency_stop or config.global_pause or self._background_stopping() or (config.daemon_mode and not settings.get("worker_enabled", True)):
+                        if config.emergency_stop or config.global_pause or self._background_stopping():
                             break
                         # Creator posts are never replied to; own comments are excluded.
                         if self.api.is_own(comment) or comment.get("hidden"):
@@ -108,22 +122,26 @@ class Worker:
                             except InstagramError as exc:
                                 status = "retry" if exc.transient else "error"
                                 self.db.update_comment(comment["id"], status, error=f"reply_check_failed_http_{exc.status or 'network'}")
+                                if exc.category in {"security", "rate_limit", "meta_circuit_open", "meta_rate_limit_cooldown"}:
+                                    return {"found": found, "processed": 0, "paused": True}
                                 continue
                             if creator_replies:
                                 reply = creator_replies[0]
                                 self.db.update_comment(comment["id"], "replied_elsewhere", reply=reply.get("text") or "", published_reply_id=reply.get("id"), decision="An existing creator reply was found.")
-            cycle_remaining = config.max_replies_cycle
-            publication_slots = max(0, config.max_publications_day - self.db.usage_today()["publications"])
+            cycle_remaining = min(config.max_replies_cycle, config.max_worker_items_per_cycle)
+            publication_slots = (max(0, config.max_publications_day - self.db.usage_today()["publications"])
+                                 if config.max_publications_day else cycle_remaining)
             # Previously reviewed replies can be published directly without
             # spending another model call; _publish still checks for duplicates.
             drafts = self.db.drafted(min(cycle_remaining, publication_slots))
             for item in drafts:
                 settings = self._refresh_persistent_controls()
-                if config.emergency_stop or config.global_pause or self._background_stopping() or (config.daemon_mode and not settings.get("worker_enabled", True)):
+                if config.emergency_stop or config.global_pause or self._background_stopping():
                     break
                 self._publish(item, item["reply"], item.get("decision") or "Previously reviewed reply.", json.loads(item.get("quality_flags") or "[]"))
             cycle_remaining = max(0, cycle_remaining - len(drafts))
-            publication_slots = max(0, config.max_publications_day - self.db.usage_today()["publications"])
+            publication_slots = (max(0, config.max_publications_day - self.db.usage_today()["publications"])
+                                 if config.max_publications_day else cycle_remaining)
             pending = self.db.pending(min(cycle_remaining, publication_slots))
             pending = [x for x in pending if x["attempts"] <= config.max_retries]
             batch_total = 0
@@ -131,7 +149,6 @@ class Worker:
                 settings = self._refresh_persistent_controls()
                 if config.emergency_stop or config.global_pause or self._background_stopping():
                     break
-                if config.daemon_mode and not settings.get("worker_enabled", True): break
                 batch_total += len(batch)
                 for item in batch:
                     self.db.update_comment(item["id"], "processing", attempts=item["attempts"] + 1, error=None)
@@ -149,10 +166,6 @@ class Worker:
                 by_id = {str(r["id"]): r for r in results}
                 for item in batch:
                     settings = self._refresh_persistent_controls()
-                    if config.daemon_mode and not settings.get("worker_enabled", True):
-                        for remaining in batch[batch.index(item):]:
-                            self.db.update_comment(remaining["id"], "retry", attempts=remaining["attempts"], error="Worker stopped before publication")
-                        break
                     result = by_id[str(item["id"])]
                     decision = (result.get("summary") or "")[:500]
                     flags = result.get("flags") or []
@@ -169,7 +182,47 @@ class Worker:
             self.db.cleanup()
             return {"found": found, "processed": batch_total}
         finally:
-            self.cycle_lock.release()
+            try:
+                if lock_entered:
+                    lock_context.__exit__(None, None, None)
+            finally:
+                self.cycle_lock.release()
+
+    def _process_webhook_events(self, limit=5):
+        for event in self.db.webhook_pending(limit):
+            attempts = int(event.get("attempts") or 0) + 1
+            try:
+                comment = self.api.comment(event["comment_id"])
+                if not isinstance(comment, dict) or not comment.get("id"):
+                    self.db.update_webhook(event["comment_id"], "ignored", error="comment_not_available", attempts=attempts)
+                    continue
+                media_id = str(event["media_id"])
+                media = self.db.get_media(media_id)
+                if not media or not media.get("caption"):
+                    media = self.api.media_details(media_id)
+                    self.db.save_media(media)
+                comment["parent_id"] = comment.get("parent_id") or event.get("parent_comment_id")
+                source_timestamp = normalize_timestamp(comment.get("timestamp"))
+                if not source_timestamp or source_timestamp < config.comment_cutoff_utc:
+                    self.db.update_webhook(event["comment_id"], "ignored", error="before_cutoff_or_undated", attempts=attempts)
+                    continue
+                if self.api.is_own(comment) or comment.get("hidden"):
+                    self.db.update_webhook(event["comment_id"], "ignored", error="own_or_hidden_comment", attempts=attempts)
+                    continue
+                if comment.get("parent_id"):
+                    parent = self.api.comment(str(comment["parent_id"]))
+                    comment["thread_context"] = f"Ù†Ø¸Ø± Ø§ØµÙ„ÛŒ: {(parent.get('text') or '')[:700]}"
+                self.db.save_comment(comment, media_id)
+                self.db.update_webhook(event["comment_id"], "queued", attempts=attempts)
+            except InstagramError as exc:
+                state = "error" if attempts >= config.max_retries and exc.category not in {"security", "rate_limit"} else "retry"
+                self.db.update_webhook(event["comment_id"], state, error=exc.category or "meta_api_error", attempts=attempts)
+                if exc.category in {"security", "rate_limit", "meta_circuit_open", "meta_rate_limit_cooldown"}:
+                    return False
+            except Exception as exc:
+                state = "error" if attempts >= config.max_retries else "retry"
+                self.db.update_webhook(event["comment_id"], state, error=type(exc).__name__, attempts=attempts)
+        return True
 
     @staticmethod
     def _chunks(items):
@@ -187,15 +240,14 @@ class Worker:
         return threading.current_thread() is self.thread and self.stop_event.is_set()
 
     def _refresh_persistent_controls(self):
-        if not config.daemon_mode: return {}
         values = self.db.get_settings()
         config.update(values)
         return values
 
-    def _recover_uncertain(self):
+    def _recover_uncertain(self, limit=5):
         if not config.auto_publish or config.dry_run:
             return
-        for item in self.db.uncertain():
+        for item in self.db.uncertain(limit=limit):
             try:
                 # The GET is the required idempotency check after a lost POST result.
                 target_id = str(item.get("parent_comment_id") or item["id"])
@@ -208,8 +260,10 @@ class Worker:
                 elif item.get("reply"):
                     self.db.update_comment(item["id"], "drafted", decision="Instagram confirmed no creator reply; publication can safely be attempted again.")
                     self._publish(item, item["reply"], item.get("decision") or "", json.loads(item.get("quality_flags") or "[]"))
-            except InstagramError:
+            except InstagramError as exc:
                 # Keep uncertain for the next cycle; never publish without a successful GET.
+                if exc.category in {"security", "rate_limit", "meta_circuit_open", "meta_rate_limit_cooldown"}:
+                    break
                 continue
 
     def _publish(self, item, reply, decision, flags):
@@ -217,7 +271,7 @@ class Worker:
             self.db.update_comment(item["id"], "drafted", reply=reply, decision="Publication paused by operator control.", quality_flags=flags)
             return
         usage = self.db.usage_today()
-        if usage["publications"] >= config.max_publications_day:
+        if config.max_publications_day and usage["publications"] >= config.max_publications_day:
             self.db.update_comment(item["id"], "drafted", decision="Daily publication budget reached; held as draft.", quality_flags=flags)
             return
         try:
@@ -242,6 +296,12 @@ class Worker:
             response = self.api.publish_reply(target_id, reply)
             self.db.update_comment(item["id"], "published", published_reply_id=str(response.get("id", "")), reply=reply, decision=decision, quality_flags=flags, error=None)
         except InstagramError as exc:
+            if exc.category == "rate_limit":
+                self.db.update_comment(item["id"], "retry", reply=reply, decision=decision, quality_flags=flags, error="meta_rate_limit")
+                return
+            if exc.category == "security":
+                self.db.update_comment(item["id"], "error", reply=reply, decision=decision, quality_flags=flags, error="meta_security_or_permission_error")
+                return
             if exc.status is None or exc.transient:
                 try:
                     if self.api.already_replied(target_id, reply):

@@ -6,6 +6,7 @@ import os
 import sqlite3
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -90,8 +91,6 @@ class Database:
     def __init__(self, path=None):
         self.path = str(path or config.database_url or config.db_path)
         self.is_postgres = self.path.startswith(("postgres://", "postgresql://"))
-        if config.daemon_mode and not self.is_postgres:
-            raise RuntimeError("Vercel Daemon mode requires a persistent PostgreSQL DATABASE_URL")
         self.lock = threading.RLock()
         self.init()
 
@@ -101,7 +100,7 @@ class Database:
             from psycopg.rows import dict_row
             from psycopg.conninfo import conninfo_to_dict
             options = conninfo_to_dict(url)
-            if config.daemon_mode and os.getenv("VERCEL") and options.get("host"):
+            if os.getenv("VERCEL") and options.get("host"):
                 last_error = None
                 options.setdefault("sslmode", "require")
                 for address in _resolve_ipv4_doh(options["host"]):
@@ -153,10 +152,14 @@ class Database:
             db.close()
 
     def init(self):
+        # PostgreSQL schema changes are deployed through Supabase migrations.
+        # Running CREATE/ALTER TABLE on every Vercel cold start creates noisy
+        # statement logs and can deadlock when multiple instances start together.
+        if self.is_postgres:
+            return
         with self.connect() as db:
-            if not self.is_postgres:
-                db.execute("PRAGMA journal_mode=WAL")
-                db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA foreign_keys=ON")
             schema = """
             CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY, caption TEXT NOT NULL DEFAULT '', media_type TEXT, timestamp TEXT, discovered_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS comments(id TEXT PRIMARY KEY, media_id TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', reply TEXT, published_reply_id TEXT, decision TEXT, quality_flags TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, error TEXT, attempts INTEGER NOT NULL DEFAULT 0, parent_comment_id TEXT, thread_context TEXT NOT NULL DEFAULT '', FOREIGN KEY(media_id) REFERENCES media(id));
@@ -164,20 +167,20 @@ class Database:
             CREATE TABLE IF NOT EXISTS usage(id {identity}, stage TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 1, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, error TEXT);
             CREATE TABLE IF NOT EXISTS corrections(id {identity}, comment_id TEXT NOT NULL, correction TEXT NOT NULL, created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS meta_api_events(id {identity}, method TEXT NOT NULL, endpoint TEXT NOT NULL, http_status INTEGER, error_type TEXT, error_code INTEGER, error_subcode INTEGER, error_message TEXT, fbtrace_id TEXT, usage_headers TEXT NOT NULL DEFAULT '{{}}', created_at TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS meta_api_events_created_idx ON meta_api_events(created_at);
+            CREATE TABLE IF NOT EXISTS webhook_events(comment_id TEXT PRIMARY KEY, media_id TEXT NOT NULL, parent_comment_id TEXT, text TEXT NOT NULL DEFAULT '', event_timestamp TEXT, state TEXT NOT NULL DEFAULT 'received', attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, error TEXT);
+            CREATE INDEX IF NOT EXISTS webhook_events_state_idx ON webhook_events(state, created_at);
+            CREATE TABLE IF NOT EXISTS worker_locks(name TEXT PRIMARY KEY, owner TEXT NOT NULL, lease_until TEXT NOT NULL);
             """.format(identity="BIGSERIAL PRIMARY KEY" if self.is_postgres else "INTEGER PRIMARY KEY")
             db.executescript(schema)
-            if self.is_postgres:
-                db.execute("ALTER TABLE comments ADD COLUMN IF NOT EXISTS source_timestamp TEXT")
-                db.execute("ALTER TABLE comments ADD COLUMN IF NOT EXISTS parent_comment_id TEXT")
-                db.execute("ALTER TABLE comments ADD COLUMN IF NOT EXISTS thread_context TEXT NOT NULL DEFAULT ''")
-            else:
-                columns = {r["name"] for r in db.execute("PRAGMA table_info(comments)")}
-                if "source_timestamp" not in columns:
-                    db.execute("ALTER TABLE comments ADD COLUMN source_timestamp TEXT")
-                if "parent_comment_id" not in columns:
-                    db.execute("ALTER TABLE comments ADD COLUMN parent_comment_id TEXT")
-                if "thread_context" not in columns:
-                    db.execute("ALTER TABLE comments ADD COLUMN thread_context TEXT NOT NULL DEFAULT ''")
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(comments)")}
+            if "source_timestamp" not in columns:
+                db.execute("ALTER TABLE comments ADD COLUMN source_timestamp TEXT")
+            if "parent_comment_id" not in columns:
+                db.execute("ALTER TABLE comments ADD COLUMN parent_comment_id TEXT")
+            if "thread_context" not in columns:
+                db.execute("ALTER TABLE comments ADD COLUMN thread_context TEXT NOT NULL DEFAULT ''")
             # Recover interrupted work conservatively: drafts can be regenerated; an
             # in-flight publish must be checked on Instagram before any retry.
             db.execute("UPDATE comments SET status='retry',error='recovered_after_restart' WHERE status='processing'")
@@ -208,6 +211,11 @@ class Database:
             row = db.execute("SELECT * FROM comments WHERE id=?", (str(comment_id),)).fetchone()
             return dict(row) if row else None
 
+    def get_media(self, media_id):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM media WHERE id=?", (str(media_id),)).fetchone()
+            return dict(row) if row else None
+
     def pending(self, limit=100):
         with self.connect() as db:
             from config import config
@@ -220,7 +228,20 @@ class Database:
 
     def uncertain(self, limit=50):
         with self.connect() as db:
-            return [dict(r) for r in db.execute("SELECT c.*,m.caption FROM comments c JOIN media m ON m.id=c.media_id WHERE c.status='uncertain' ORDER BY c.updated_at LIMIT ?", (limit,))]
+            from config import config
+            return [dict(r) for r in db.execute("SELECT c.*,m.caption FROM comments c JOIN media m ON m.id=c.media_id WHERE c.status='uncertain' AND c.source_timestamp>=? ORDER BY c.updated_at LIMIT ?", (config.comment_cutoff_utc, limit))]
+
+    def recover_interrupted_work(self, stale_seconds=900):
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=stale_seconds)).isoformat()
+        with self.connect() as db:
+            db.execute(
+                "UPDATE comments SET status='uncertain',error='recovered_after_interruption',updated_at=? WHERE status='publishing' AND updated_at<?",
+                (now(), cutoff),
+            )
+            db.execute(
+                "UPDATE comments SET status='retry',error='recovered_after_interruption',updated_at=? WHERE status='processing' AND updated_at<?",
+                (now(), cutoff),
+            )
 
     def update_comment(self, comment_id, status, **fields):
         allowed = {"reply", "published_reply_id", "decision", "quality_flags", "error", "attempts"}
@@ -241,7 +262,7 @@ class Database:
             pubs = db.execute("SELECT COUNT(*) n FROM comments WHERE status='published' AND updated_at>=?", (start,)).fetchone()["n"]
         return {"requests": row["requests"], "tokens": row["tokens"], "publications": pubs}
 
-    def dashboard_data(self, status=None, query="", limit=300):
+    def dashboard_data(self, status=None, query="", limit=400):
         from config import config
         where, params = ["c.source_timestamp>=?"], [config.comment_cutoff_utc]
         if status:
@@ -251,10 +272,21 @@ class Database:
         clause = " WHERE " + " AND ".join(where) if where else ""
         with self.connect() as db:
             comments = [dict(r) for r in db.execute(f"SELECT c.*,m.caption FROM comments c JOIN media m ON m.id=c.media_id{clause} ORDER BY c.updated_at DESC LIMIT ?", (*params, limit))]
-            media = [dict(r) for r in db.execute("SELECT * FROM media ORDER BY discovered_at DESC LIMIT 100")]
+            media = [dict(r) for r in db.execute("SELECT * FROM media ORDER BY discovered_at DESC LIMIT 50")]
             errors = [dict(r) for r in db.execute("SELECT * FROM usage WHERE error IS NOT NULL ORDER BY created_at DESC LIMIT 50")]
+            meta_errors = [dict(r) for r in db.execute(
+                "SELECT method,endpoint,http_status,error_type,error_code,error_subcode,error_message,fbtrace_id,created_at FROM meta_api_events WHERE error_code IS NOT NULL OR http_status>=400 OR error_type IS NOT NULL ORDER BY created_at DESC LIMIT 50"
+            )]
             usage = db.execute("SELECT COALESCE(SUM(requests),0) requests,COALESCE(SUM(input_tokens),0) input_tokens,COALESCE(SUM(output_tokens),0) output_tokens FROM usage").fetchone()
-        return {"comments": comments, "media": media, "errors": [dict(x, error="Request failed; details redacted") for x in errors], "usage": dict(usage)}
+            api_requests = db.execute("SELECT COUNT(*) n FROM meta_api_events").fetchone()["n"]
+        visible_errors = [dict(x, stage=x["stage"], error="Request failed; details redacted") for x in errors]
+        visible_errors.extend({
+            "stage": f"Meta {x['method']} {x['endpoint']} (HTTP {x['http_status']})",
+            "error": f"code={x['error_code']}; subcode={x['error_subcode']}; {x['error_message']}; FBTrace ID={x['fbtrace_id']}",
+            "created_at": x["created_at"],
+        } for x in meta_errors)
+        visible_errors.sort(key=lambda x: x.get("created_at") or "", reverse=True)
+        return {"comments": comments, "media": media, "errors": visible_errors[:50], "usage": dict(usage), "instagram_api_requests": api_requests}
 
     def add_correction(self, comment_id, correction):
         with self.connect() as db:
@@ -274,11 +306,126 @@ class Database:
 
     def cleanup(self, days=None):
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days or config.retention_days)).isoformat()
+        log_cutoff = (datetime.now(timezone.utc) - timedelta(days=days or config.log_retention_days)).isoformat()
         with self.connect() as db:
-            db.execute("DELETE FROM usage WHERE created_at<?", (cutoff,))
-            db.execute("DELETE FROM corrections WHERE created_at<?", (cutoff,))
-            db.execute("DELETE FROM comments WHERE updated_at<?", (cutoff,))
-            db.execute("DELETE FROM media WHERE discovered_at<? AND id NOT IN (SELECT media_id FROM comments)", (cutoff,))
+            db.execute("DELETE FROM usage WHERE created_at<?", (log_cutoff,))
+            # Keep conversation, media, and creator-correction history intact.
+            # These records support idempotency, thread context, and the reply voice.
+            # Prune only operational telemetry and terminal webhook receipts.
+            db.execute("DELETE FROM meta_api_events WHERE created_at<?", (log_cutoff,))
+            # Retain live/retryable webhook work; remove only terminal queue rows.
+            db.execute("DELETE FROM webhook_events WHERE updated_at<? AND state IN ('queued','ignored','error','done','published')", (log_cutoff,))
+
+    @contextmanager
+    def worker_lock(self, lease_seconds=3600):
+        """Hold a cross-process lock for one cycle; PostgreSQL uses a transaction lock."""
+        owner = uuid.uuid4().hex
+        if self.is_postgres:
+            connection = self.PostgresConnection(self.path)
+            lock_key = 1396788569
+            try:
+                row = connection.execute("SELECT pg_try_advisory_xact_lock(%s::bigint) AS acquired", (lock_key,)).fetchone()
+                acquired = bool(row["acquired"])
+                try:
+                    yield acquired
+                finally:
+                    connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                connection.close()
+            return
+
+        expires = (datetime.now(timezone.utc) + timedelta(seconds=lease_seconds)).isoformat()
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT INTO worker_locks(name,owner,lease_until) VALUES('worker',?,?) "
+                "ON CONFLICT(name) DO UPDATE SET owner=excluded.owner,lease_until=excluded.lease_until "
+                "WHERE worker_locks.lease_until<?",
+                (owner, expires, now()),
+            )
+            row = connection.execute("SELECT owner FROM worker_locks WHERE name='worker'").fetchone()
+            acquired = bool(row and row["owner"] == owner)
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                with self.connect() as connection:
+                    connection.execute("DELETE FROM worker_locks WHERE name='worker' AND owner=?", (owner,))
+
+    def meta_gate(self):
+        settings = self.get_settings()
+        if settings.get("meta_circuit_open"):
+            return False, "meta_circuit_open"
+        if settings.get("emergency_stop") or settings.get("global_pause"):
+            return False, "operator_pause"
+        cooldown = settings.get("meta_cooldown_until")
+        if cooldown and str(cooldown) > now():
+            return False, "meta_rate_limit_cooldown"
+        return True, None
+
+    def open_meta_circuit(self, reason, *, code=None, subcode=None, fbtrace_id=None):
+        self.save_settings({
+            "meta_circuit_open": True,
+            "meta_circuit_opened_at": now(),
+            "meta_circuit_reason": str(reason)[:100],
+            "meta_circuit_code": code,
+            "meta_circuit_subcode": subcode,
+            "meta_circuit_fbtrace_id": str(fbtrace_id or "")[:100],
+            "global_pause": True,
+        })
+
+    def set_meta_cooldown(self, until):
+        self.save_settings({"meta_cooldown_until": until})
+
+    def record_meta_api_event(self, *, method, endpoint, http_status=None, error_type=None,
+                              error_code=None, error_subcode=None, error_message=None,
+                              fbtrace_id=None, usage_headers=None):
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO meta_api_events(method,endpoint,http_status,error_type,error_code,error_subcode,error_message,fbtrace_id,usage_headers,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (method, endpoint, http_status, error_type, error_code, error_subcode,
+                 (error_message or "")[:1000], (fbtrace_id or "")[:100],
+                 json.dumps(usage_headers or {}, separators=(",", ":")), now()),
+            )
+
+    def instagram_api_requests_today(self):
+        start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        with self.connect() as db:
+            row = db.execute("SELECT COUNT(*) n FROM meta_api_events WHERE created_at>=?", (start,)).fetchone()
+        return int(row["n"])
+
+    def enqueue_webhook_events(self, events):
+        if not events:
+            return 0
+        stamp = now()
+        inserted = 0
+        with self.connect() as db:
+            for event in events:
+                result = db.execute(
+                    "INSERT INTO webhook_events(comment_id,media_id,parent_comment_id,text,event_timestamp,state,created_at,updated_at) VALUES(?,?,?,?,?,'received',?,?) ON CONFLICT(comment_id) DO NOTHING",
+                    (event["comment_id"], event["media_id"], event.get("parent_comment_id"),
+                     event.get("text", "")[:5000], event.get("event_timestamp"), stamp, stamp),
+                )
+                inserted += max(0, result.rowcount)
+        return inserted
+
+    def webhook_pending(self, limit=20):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT * FROM webhook_events WHERE state IN ('received','retry') ORDER BY created_at LIMIT ?", (limit,)
+            )]
+
+    def update_webhook(self, comment_id, state, *, error=None, attempts=None):
+        fields = {"state": state, "updated_at": now(), "error": (error or "")[:100] or None}
+        if attempts is not None:
+            fields["attempts"] = attempts
+        with self.connect() as db:
+            db.execute(
+                "UPDATE webhook_events SET state=?,updated_at=?,error=?,attempts=COALESCE(?,attempts) WHERE comment_id=?",
+                (fields["state"], fields["updated_at"], fields["error"], attempts, str(comment_id)),
+            )
 
 
 db = Database()
