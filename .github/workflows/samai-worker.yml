@@ -9,6 +9,7 @@ on:
         required: true
         type: choice
         options:
+          - install-scheduler
           - scheduled
           - catchup
           - stats
@@ -46,8 +47,11 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
+      - name: Install Supabase 90-minute scheduler and run one catch-up
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.operation == 'install-scheduler'
+        run: python install_supabase_cron.py
       - name: Process comments once
-        if: github.event_name != 'workflow_dispatch' || github.event.inputs.operation != 'stats'
+        if: github.event_name != 'workflow_dispatch' || (github.event.inputs.operation != 'stats' && github.event.inputs.operation != 'install-scheduler')
         run: python run_worker_once.py
       - name: Print queue status
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.operation == 'stats'
