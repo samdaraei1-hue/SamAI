@@ -259,6 +259,7 @@ class InstagramAPI:
                 if str(reply.get("id", "")) == parent_id:
                     continue
                 reply["parent_id"] = parent_id
+                reply["parent_is_own"] = self.is_own(comment)
                 history = [
                     item for item in chronological
                     if str(item.get("id", "")) != str(reply.get("id", ""))

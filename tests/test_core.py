@@ -112,7 +112,14 @@ class CoreTests(unittest.TestCase):
         comments = list(InstagramAPI(session).comments("media-1"))
         self.assertEqual([item["id"] for item in comments], ["parent", "child"])
         self.assertEqual(comments[1]["parent_id"], "parent")
+        self.assertFalse(comments[1]["parent_is_own"])
         self.assertIn("main comment", comments[1]["thread_context"])
+
+    def test_only_thread_replies_addressed_to_creator_are_eligible(self):
+        from worker import thread_reply_addresses_creator
+        self.assertTrue(thread_reply_addresses_creator("کامنت", parent_is_own=True))
+        self.assertTrue(thread_reply_addresses_creator("@Samienergy نظرت چیه؟", parent_is_own=False))
+        self.assertFalse(thread_reply_addresses_creator("@friend تو چی فکر می‌کنی؟", parent_is_own=False))
 
     def test_think_tank_splits_a_model_batch_when_ids_do_not_match(self):
         import think_tank as module

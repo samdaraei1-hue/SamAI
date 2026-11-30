@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -14,6 +15,11 @@ from instagram_api import InstagramAPI, InstagramError
 from think_tank import QuotaReached, think_tank
 
 log = logging.getLogger("samai")
+CREATOR_MENTION = re.compile(r"(?<![\w.])@samienergy\b", re.IGNORECASE)
+
+
+def thread_reply_addresses_creator(reply, parent_is_own=False):
+    return bool(parent_is_own or CREATOR_MENTION.search(reply or ""))
 try:
     HISTORICAL_TEST_IDS = {str(x) for x in json.loads((Path(__file__).parent / "historical_test_ids.json").read_text(encoding="utf-8"))}
 except (OSError, ValueError, KeyError, TypeError):
@@ -111,6 +117,18 @@ class Worker:
                     recent_comments.append(comment)
                 self.db.save_comments(recent_comments, media["id"])
                 for comment in recent_comments:
+                    if (comment.get("parent_id") and not thread_reply_addresses_creator(
+                            comment.get("text"), comment.get("parent_is_own", False))):
+                        existing = self.db.get_comment(str(comment["id"]))
+                        if not existing or existing.get("status") not in {
+                            "published", "replied_elsewhere", "publishing", "uncertain"
+                        }:
+                            self.db.update_comment(
+                                comment["id"], "skipped",
+                                decision="Thread reply addressed another commenter, not SamAI.",
+                                quality_flags=["thread_reply_not_addressed_to_creator"],
+                            )
+                        continue
                     if str(comment["id"]) in HISTORICAL_TEST_IDS:
                         self.db.update_comment(comment["id"], "skipped", decision="Historical regression comment; excluded from automatic publishing.", quality_flags=["historical_test_data"])
                         continue
@@ -211,6 +229,14 @@ class Worker:
                     continue
                 if comment.get("parent_id"):
                     parent = self.api.comment(str(comment["parent_id"]))
+                    parent_is_own = self.api.is_own(parent)
+                    if not thread_reply_addresses_creator(comment.get("text"), parent_is_own):
+                        self.db.update_webhook(
+                            event["comment_id"], "ignored",
+                            error="thread_reply_not_addressed_to_creator", attempts=attempts,
+                        )
+                        continue
+                    comment["parent_is_own"] = parent_is_own
                     comment["thread_context"] = f"Ù†Ø¸Ø± Ø§ØµÙ„ÛŒ: {(parent.get('text') or '')[:700]}"
                 self.db.save_comment(comment, media_id)
                 self.db.update_webhook(event["comment_id"], "queued", attempts=attempts)
