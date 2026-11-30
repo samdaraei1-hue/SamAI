@@ -121,6 +121,29 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(thread_reply_addresses_creator("@Samienergy نظرت چیه؟", parent_is_own=False))
         self.assertFalse(thread_reply_addresses_creator("@friend تو چی فکر می‌کنی؟", parent_is_own=False))
 
+    def test_persisted_thread_queue_is_checked_before_model_processing(self):
+        from worker import filter_queued_thread_replies
+        class API:
+            calls = []
+            def comment(self, comment_id):
+                self.calls.append(comment_id)
+                return {"id": comment_id, "from": {"id": "other"}}
+            def is_own(self, comment): return comment["from"]["id"] == "creator"
+        class DB:
+            updates = []
+            def update_comment(self, comment_id, status, **fields):
+                self.updates.append((comment_id, status, fields))
+        api, database = API(), DB()
+        items = [
+            {"id": "third-party", "parent_comment_id": "parent-1", "text": "@friend hi"},
+            {"id": "creator-mention", "parent_comment_id": "parent-2", "text": "@Samienergy please reply"},
+        ]
+        eligible, paused = filter_queued_thread_replies(items, api, database)
+        self.assertFalse(paused)
+        self.assertEqual([item["id"] for item in eligible], ["creator-mention"])
+        self.assertEqual(api.calls, ["parent-1"])
+        self.assertEqual(database.updates[0][0:2], ("third-party", "skipped"))
+
     def test_think_tank_splits_a_model_batch_when_ids_do_not_match(self):
         import think_tank as module
         original_db = module.db

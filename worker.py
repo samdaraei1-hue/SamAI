@@ -20,6 +20,39 @@ CREATOR_MENTION = re.compile(r"(?<![\w.])@samienergy\b", re.IGNORECASE)
 
 def thread_reply_addresses_creator(reply, parent_is_own=False):
     return bool(parent_is_own or CREATOR_MENTION.search(reply or ""))
+
+
+def filter_queued_thread_replies(items, api, database):
+    """Recheck persisted thread replies before AI processing/publishing."""
+    parent_cache = {}
+    eligible = []
+    for item in items:
+        parent_id = item.get("parent_comment_id")
+        if not parent_id or CREATOR_MENTION.search(item.get("text") or ""):
+            eligible.append(item)
+            continue
+        try:
+            parent_id = str(parent_id)
+            if parent_id not in parent_cache:
+                parent_cache[parent_id] = api.comment(parent_id)
+            parent_is_own = api.is_own(parent_cache[parent_id])
+        except InstagramError as exc:
+            database.update_comment(item["id"], "retry", error=f"thread_parent_check_failed_http_{exc.status or 'network'}")
+            if exc.category in {"security", "rate_limit", "meta_circuit_open", "meta_rate_limit_cooldown"}:
+                return eligible, True
+            continue
+        except Exception as exc:
+            database.update_comment(item["id"], "retry", error=f"thread_parent_check_failed_{type(exc).__name__}")
+            continue
+        if parent_is_own:
+            eligible.append(item)
+        else:
+            database.update_comment(
+                item["id"], "skipped",
+                decision="Thread reply addressed another commenter, not SamAI.",
+                quality_flags=["thread_reply_not_addressed_to_creator"],
+            )
+    return eligible, False
 try:
     HISTORICAL_TEST_IDS = {str(x) for x in json.loads((Path(__file__).parent / "historical_test_ids.json").read_text(encoding="utf-8"))}
 except (OSError, ValueError, KeyError, TypeError):
@@ -162,6 +195,9 @@ class Worker:
                                  if config.max_publications_day else cycle_remaining)
             pending = self.db.pending(min(cycle_remaining, publication_slots))
             pending = [x for x in pending if x["attempts"] <= config.max_retries]
+            pending, thread_check_paused = filter_queued_thread_replies(pending, self.api, self.db)
+            if thread_check_paused:
+                return {"found": found, "processed": 0, "paused": True}
             batch_total = 0
             for batch in self._chunks(pending):
                 settings = self._refresh_persistent_controls()
