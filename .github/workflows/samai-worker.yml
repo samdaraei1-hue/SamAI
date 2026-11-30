@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Apply the schema migration, install the scheduler, process the webhook queue, or reconcile media
+        description: Apply migration, install schedule, retry AI failures, process queue, or reconcile media
         required: true
         type: choice
         options:
@@ -14,6 +14,7 @@ on:
           - scheduled
           - catchup
           - reconcile
+          - retry-value-errors
           - stats
 
 permissions:
@@ -53,11 +54,14 @@ jobs:
       - name: Apply the reviewed Supabase migration (preserves existing data)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.operation == 'apply-migration'
         run: python apply_supabase_migration.py
+      - name: Requeue comments rejected by malformed model batches
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.operation == 'retry-value-errors'
+        run: python run_worker_once.py
       - name: Install Supabase 90-minute scheduler and run one catch-up
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.operation == 'install-scheduler'
         run: python install_supabase_cron.py
       - name: Process comments once
-        if: github.event_name != 'workflow_dispatch' || (github.event.inputs.operation != 'stats' && github.event.inputs.operation != 'install-scheduler' && github.event.inputs.operation != 'apply-migration')
+        if: github.event_name != 'workflow_dispatch' || (github.event.inputs.operation != 'stats' && github.event.inputs.operation != 'install-scheduler' && github.event.inputs.operation != 'apply-migration' && github.event.inputs.operation != 'retry-value-errors')
         run: python run_worker_once.py
       - name: Print queue status
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.operation == 'stats'

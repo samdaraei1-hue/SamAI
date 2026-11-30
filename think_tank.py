@@ -97,7 +97,8 @@ class ThinkTank:
                 return _parse(response.text or "")
             except Exception as exc:
                 code = getattr(exc, "code", None)
-                transient = code in (429, 500, 502, 503, 504) or any(x in str(exc).lower() for x in ("429", "rate limit", "temporarily unavailable", "503"))
+                transient = (isinstance(exc, json.JSONDecodeError) or code in (429, 500, 502, 503, 504)
+                             or any(x in str(exc).lower() for x in ("429", "rate limit", "temporarily unavailable", "503")))
                 if transient and attempt < config.max_retries:
                     time.sleep(min(2 ** attempt, 12))
                     continue
@@ -130,7 +131,10 @@ class ThinkTank:
             + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
         )
         drafts = self._generate("think_tank", team_prompt, team_schema, min(4000, max(1400, len(items) * 180)))
-        self._validate_ids(context, drafts)
+        try:
+            self._validate_ids(context, drafts)
+        except ValueError:
+            return self._split_and_process(items)
 
         critic_schema = {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
             "id": {"type": "STRING"}, "action": {"type": "STRING", "enum": ["publish", "skip", "retry"]},
@@ -146,8 +150,18 @@ class ThinkTank:
             + json.dumps({"comments": context, "drafts": drafts}, ensure_ascii=False, separators=(",", ":"))
         )
         final = self._generate("critic", critic_prompt, critic_schema, min(3000, max(1000, len(items) * 130)))
-        self._validate_ids(context, final)
+        try:
+            self._validate_ids(context, final)
+        except ValueError:
+            return self._split_and_process(items)
         return final
+
+    def _split_and_process(self, items):
+        """Recover from a model returning a malformed or incomplete batch by bisecting it."""
+        if len(items) <= 1:
+            raise ValueError("Model response IDs did not match the single-comment batch")
+        midpoint = len(items) // 2
+        return self.process(items[:midpoint]) + self.process(items[midpoint:])
 
     @staticmethod
     def _validate_ids(items, results):

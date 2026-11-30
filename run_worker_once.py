@@ -62,6 +62,15 @@ def main():
     if operation == "stats":
         print_stats(settings)
         return
+    if operation == "retry-value-errors":
+        with db.connect() as conn:
+            count = conn.execute(
+                "UPDATE comments SET status='retry', attempts=0, error=NULL, updated_at=? "
+                "WHERE status='error' AND error IN ('ValueError','JSONDecodeError') AND source_timestamp>=?",
+                (datetime.now(timezone.utc).isoformat(), config.comment_cutoff_utc),
+            ).rowcount
+        print(f"Requeued {count} comments with invalid model output for safe retry.")
+        return
     if operation not in {"scheduled", "catchup", "reconcile"}:
         raise RuntimeError("Unsupported worker operation")
     if config.global_pause or config.emergency_stop or settings.get("meta_circuit_open"):

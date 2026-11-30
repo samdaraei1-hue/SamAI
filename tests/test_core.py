@@ -103,6 +103,29 @@ class CoreTests(unittest.TestCase):
         with patch.object(api, "media", return_value=iter(media)):
             self.assertEqual([x["id"] for x in api.recent_reels(2)], ["reel-1", "reel-2"])
 
+    def test_think_tank_splits_a_model_batch_when_ids_do_not_match(self):
+        import think_tank as module
+        original_db = module.db
+        responses = [
+            [{"id": "c1"}],
+            [{"id": "c1", "reply": "draft", "action": "draft", "roles": [], "summary": "", "flags": []}],
+            [{"id": "c1", "reply": "final", "action": "publish", "summary": "ok", "flags": []}],
+            [{"id": "c2", "reply": "draft", "action": "draft", "roles": [], "summary": "", "flags": []}],
+            [{"id": "c2", "reply": "final", "action": "publish", "summary": "ok", "flags": []}],
+        ]
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                module.db = Database(Path(tmp) / "split.sqlite")
+                tank = ThinkTank(client=object())
+                with patch.object(tank, "_generate", side_effect=responses):
+                    result = tank.process([
+                        {"id": "c1", "text": "first", "caption": "post"},
+                        {"id": "c2", "text": "second", "caption": "post"},
+                    ])
+                self.assertEqual([row["id"] for row in result], ["c1", "c2"])
+        finally:
+            module.db = original_db
+
     def test_rate_limit_honors_provider_cooldown_without_same_cycle_retry(self):
         session = Session([Response({"error": {"code": 4, "message": "Slow down", "fbtrace_id": "trace"}}, 429, {"Retry-After": "60"})])
         with tempfile.TemporaryDirectory() as tmp:
