@@ -54,7 +54,7 @@ class Worker:
             self.last_cycle = time.time()
             self.stop_event.wait(config.poll_seconds)
 
-    def cycle(self, discover=True):
+    def cycle(self, discover=True, reconcile_reels=False):
         settings = self._refresh_persistent_controls()
         meta_allowed, _ = self.db.meta_gate()
         if config.emergency_stop or config.global_pause or settings.get("meta_circuit_open") or not meta_allowed:
@@ -79,55 +79,55 @@ class Worker:
             meta_allowed, _ = self.db.meta_gate()
             if not meta_allowed:
                 return {"found": 0, "processed": 0, "paused": True}
-            if discover:
-                for media in self.api.media():
-                    settings = self._refresh_persistent_controls()
+            media_items = (self.api.media() if discover else self.api.recent_reels() if reconcile_reels else ())
+            for media in media_items:
+                settings = self._refresh_persistent_controls()
+                if config.emergency_stop or config.global_pause or self._background_stopping():
+                    break
+                self.db.save_media(media); found += 1
+                print(f"Scanning media item {found}...", flush=True)
+                comments_seen = 0
+                recent_comments = []
+                for comment in self.api.comments(str(media["id"])):
+                    comments_seen += 1
+                    # Refresh the remote stop/pause control periodically,
+                    # rather than opening a new database connection for
+                    # every comment during discovery.
+                    if comments_seen == 1 or comments_seen % 25 == 0:
+                        settings = self._refresh_persistent_controls()
                     if config.emergency_stop or config.global_pause or self._background_stopping():
                         break
-                    self.db.save_media(media); found += 1
-                    print(f"Scanning media item {found}...", flush=True)
-                    comments_seen = 0
-                    recent_comments = []
-                    for comment in self.api.comments(str(media["id"])):
-                        comments_seen += 1
-                        # Refresh the remote stop/pause control periodically,
-                        # rather than opening a new database connection for
-                        # every comment during discovery.
-                        if comments_seen == 1 or comments_seen % 25 == 0:
-                            settings = self._refresh_persistent_controls()
-                        if config.emergency_stop or config.global_pause or self._background_stopping():
-                            break
-                        # Creator posts are never replied to; own comments are excluded.
-                        if self.api.is_own(comment) or comment.get("hidden"):
+                    # Creator posts are never replied to; own comments are excluded.
+                    if self.api.is_own(comment) or comment.get("hidden"):
+                        continue
+                    source_timestamp = normalize_timestamp(comment.get("timestamp"))
+                    if not source_timestamp or source_timestamp < config.comment_cutoff_utc:
+                        # Do not backfill old or undated comments into the generation queue.
+                        existing = self.db.get_comment(str(comment["id"]))
+                        if existing and existing["status"] in {"pending", "retry", "drafted", "processing"}:
+                            self.db.save_comment(comment, media["id"])
+                            self.db.update_comment(comment["id"], "skipped", decision="Comment is older than the configured start date or has no timestamp.", quality_flags=["before_cutoff_or_undated"])
+                        continue
+                    recent_comments.append(comment)
+                self.db.save_comments(recent_comments, media["id"])
+                for comment in recent_comments:
+                    if str(comment["id"]) in HISTORICAL_TEST_IDS:
+                        self.db.update_comment(comment["id"], "skipped", decision="Historical regression comment; excluded from automatic publishing.", quality_flags=["historical_test_data"])
+                        continue
+                    # Replies to a comment are separate work items. Instagram
+                    # publishes the response in their top-level thread.
+                    if not comment.get("parent_id"):
+                        try:
+                            creator_replies = self.api.creator_replies(comment["id"], existing=comment.get("replies"))
+                        except InstagramError as exc:
+                            status = "retry" if exc.transient else "error"
+                            self.db.update_comment(comment["id"], status, error=f"reply_check_failed_http_{exc.status or 'network'}")
+                            if exc.category in {"security", "rate_limit", "meta_circuit_open", "meta_rate_limit_cooldown"}:
+                                return {"found": found, "processed": 0, "paused": True}
                             continue
-                        source_timestamp = normalize_timestamp(comment.get("timestamp"))
-                        if not source_timestamp or source_timestamp < config.comment_cutoff_utc:
-                            # Do not backfill old or undated comments into the generation queue.
-                            existing = self.db.get_comment(str(comment["id"]))
-                            if existing and existing["status"] in {"pending", "retry", "drafted", "processing"}:
-                                self.db.save_comment(comment, media["id"])
-                                self.db.update_comment(comment["id"], "skipped", decision="Comment is older than the configured start date or has no timestamp.", quality_flags=["before_cutoff_or_undated"])
-                            continue
-                        recent_comments.append(comment)
-                    self.db.save_comments(recent_comments, media["id"])
-                    for comment in recent_comments:
-                        if str(comment["id"]) in HISTORICAL_TEST_IDS:
-                            self.db.update_comment(comment["id"], "skipped", decision="Historical regression comment; excluded from automatic publishing.", quality_flags=["historical_test_data"])
-                            continue
-                        # Replies to a comment are separate work items. Instagram
-                        # publishes the response in their top-level thread.
-                        if not comment.get("parent_id"):
-                            try:
-                                creator_replies = self.api.creator_replies(comment["id"], existing=comment.get("replies"))
-                            except InstagramError as exc:
-                                status = "retry" if exc.transient else "error"
-                                self.db.update_comment(comment["id"], status, error=f"reply_check_failed_http_{exc.status or 'network'}")
-                                if exc.category in {"security", "rate_limit", "meta_circuit_open", "meta_rate_limit_cooldown"}:
-                                    return {"found": found, "processed": 0, "paused": True}
-                                continue
-                            if creator_replies:
-                                reply = creator_replies[0]
-                                self.db.update_comment(comment["id"], "replied_elsewhere", reply=reply.get("text") or "", published_reply_id=reply.get("id"), decision="An existing creator reply was found.")
+                        if creator_replies:
+                            reply = creator_replies[0]
+                            self.db.update_comment(comment["id"], "replied_elsewhere", reply=reply.get("text") or "", published_reply_id=reply.get("id"), decision="An existing creator reply was found.")
             cycle_remaining = min(config.max_replies_cycle, config.max_worker_items_per_cycle)
             publication_slots = (max(0, config.max_publications_day - self.db.usage_today()["publications"])
                                  if config.max_publications_day else cycle_remaining)
