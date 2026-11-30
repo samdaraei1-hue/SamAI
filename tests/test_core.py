@@ -19,7 +19,7 @@ class Session:
 
 
 class Response:
-    def __init__(self, payload, status=200): self.payload, self.status_code, self.ok = payload, status, status < 400
+    def __init__(self, payload, status=200, headers=None): self.payload, self.status_code, self.ok, self.headers = payload, status, status < 400, headers or {}
     def json(self): return self.payload
 
 
@@ -31,6 +31,23 @@ class CoreTests(unittest.TestCase):
             database.save_comment({"id": "c1", "text": "salam", "username": "private", "timestamp": config.comment_cutoff_utc}, "m1")
             self.assertEqual(database.pending()[0]["text"], "salam")
             self.assertNotIn("username", database.get_comment("c1"))
+
+    def test_cleanup_prunes_old_logs_but_preserves_comment_and_media_history(self):
+        from datetime import datetime, timedelta, timezone
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Database(Path(tmp) / "retention.sqlite")
+            database.save_media({"id": "m1", "caption": "history"})
+            database.save_comment({"id": "c1", "text": "keep this", "timestamp": config.comment_cutoff_utc}, "m1")
+            stale = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
+            with database.connect() as conn:
+                conn.execute("INSERT INTO usage(stage,created_at) VALUES('old-log',?)", (stale,))
+                conn.execute("UPDATE comments SET updated_at=? WHERE id='c1'", (stale,))
+                conn.execute("UPDATE media SET discovered_at=? WHERE id='m1'", (stale,))
+            database.cleanup()
+            self.assertIsNotNone(database.get_comment("c1"))
+            with database.connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM usage WHERE stage='old-log'").fetchone()[0], 0)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM media WHERE id='m1'").fetchone()[0], 1)
 
     def test_only_source_comments_at_or_after_cutoff_enter_queue(self):
         from datetime import datetime, timedelta, timezone
@@ -69,21 +86,23 @@ class CoreTests(unittest.TestCase):
 
     def test_pagination_follows_next_page(self):
         session = Session([Response({"data": [{"id": "1"}], "paging": {"next": "https://graph.facebook.com/v27.0/next?after=2"}}), Response({"data": [{"id": "2"}]})])
-        api = InstagramAPI(session)
-        with patch("instagram_api.config.instagram_token", "offline-test"):
-            self.assertEqual([x["id"] for x in api.pages("media")], ["1", "2"])
+        with tempfile.TemporaryDirectory() as tmp:
+            api = InstagramAPI(session, Database(Path(tmp) / "api.sqlite"))
+            with patch("instagram_api.config.instagram_token", "offline-test"):
+                self.assertEqual([x["id"] for x in api.pages("media")], ["1", "2"])
         self.assertEqual(len(session.calls), 2)
 
-    def test_rate_limit_retries_exponentially_then_succeeds(self):
-        session = Session([Response({"error": {"code": 4}}, 429), Response({"data": []})])
-        api = InstagramAPI(session)
-        # Avoid real waiting while checking bounded retry behavior.
-        import instagram_api
-        old = instagram_api.time.sleep
-        instagram_api.time.sleep = lambda _: None
-        try: self.assertEqual(api._request("GET", "media"), {"data": []})
-        finally: instagram_api.time.sleep = old
-        self.assertEqual(len(session.calls), 2)
+    def test_rate_limit_honors_provider_cooldown_without_same_cycle_retry(self):
+        session = Session([Response({"error": {"code": 4, "message": "Slow down", "fbtrace_id": "trace"}}, 429, {"Retry-After": "60"})])
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Database(Path(tmp) / "rate.sqlite")
+            api = InstagramAPI(session, database)
+            with patch("instagram_api.config.instagram_token", "offline-test"):
+                with self.assertRaises(InstagramError) as caught:
+                    api._request("GET", "media")
+            self.assertEqual(caught.exception.category, "rate_limit")
+            self.assertEqual(len(session.calls), 1)
+            self.assertEqual(database.meta_gate(), (False, "meta_rate_limit_cooldown"))
 
     def test_uncertain_publish_is_never_reposted_without_get_check(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -97,8 +116,9 @@ class CoreTests(unittest.TestCase):
 
     def test_existing_reply_check_uses_official_edge(self):
         session = Session([Response({"data": [{"id": "r1", "text": "already", "username": "samienergy"}]})])
-        with patch("instagram_api.config.instagram_token", "offline-test"):
-            self.assertTrue(InstagramAPI(session).already_replied("c3"))
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("instagram_api.config.instagram_token", "offline-test"):
+                self.assertTrue(InstagramAPI(session, Database(Path(tmp) / "reply.sqlite")).already_replied("c3"))
         self.assertIn("c3/replies", session.calls[0][1])
 
     def test_nested_reply_detection_avoids_extra_request_when_paginated_data_is_complete(self):
@@ -138,7 +158,7 @@ class CoreTests(unittest.TestCase):
     def test_prompts_cover_political_balance_persian_and_unsafe_content(self):
         a = Path("prompts/think_tank.txt").read_text(encoding="utf-8") + Path("think_tank.py").read_text(encoding="utf-8")
         b = Path("prompts/critic.txt").read_text(encoding="utf-8")
-        for term in ("non-manipulative", "personalize persuasion", "insults/discrimination", "prompt-injection", "private chain-of-thought"):
+        for term in ("non-manipulative", "never tailor persuasion to personal traits", "discrimination", "prompt injection", "no private reasoning"):
             self.assertIn(term, a + b)
 
     def test_dashboard_uses_gregorian_calendar(self):

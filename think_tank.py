@@ -54,12 +54,14 @@ class ThinkTank:
 
     def _generate(self, stage, prompt, schema, output_tokens=4000):
         use = db.usage_today()
-        if use["requests"] >= config.max_requests_day or use["tokens"] >= config.max_tokens_day:
+        if ((config.max_requests_day and use["requests"] >= config.max_requests_day)
+                or (config.max_tokens_day and use["tokens"] >= config.max_tokens_day)):
             raise QuotaReached("Daily Gemini usage budget reached")
         for attempt in range(config.max_retries + 1):
             use = db.usage_today()
             estimated_tokens = len(prompt) + output_tokens
-            if use["requests"] >= config.max_requests_day or use["tokens"] + estimated_tokens > config.max_tokens_day:
+            if ((config.max_requests_day and use["requests"] >= config.max_requests_day)
+                    or (config.max_tokens_day and use["tokens"] + estimated_tokens > config.max_tokens_day)):
                 raise QuotaReached("Configured daily Gemini budget would be exceeded")
             try:
                 db.log_usage(stage, requests=1)
@@ -77,7 +79,8 @@ class ThinkTank:
                     # A fallback is a second provider request, so keep it inside
                     # the same daily request and token budget as the primary key.
                     use = db.usage_today()
-                    if use["requests"] >= config.max_requests_day or use["tokens"] + estimated_tokens > config.max_tokens_day:
+                    if ((config.max_requests_day and use["requests"] >= config.max_requests_day)
+                            or (config.max_tokens_day and use["tokens"] + estimated_tokens > config.max_tokens_day)):
                         raise QuotaReached("No daily Gemini budget remains for backup-key failover") from primary_exc
                     db.log_usage(stage, requests=1)
                     response = self._client(backup=True).models.generate_content(

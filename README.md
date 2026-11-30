@@ -1,49 +1,26 @@
-# SamAI v1 — اتاق فکر خودکار کامنت اینستاگرام
+# SamAI
 
-برنامهٔ محلی برای کشف رسانه و کامنت، ساخت پاسخ در دو مرحلهٔ Gemini، نقد مستقل، ثبت تاریخچه در SQLite و انتشار اختیاری از مسیر رسمی Instagram Graph API. داشبورد به‌صورت پیش‌فرض فقط روی `127.0.0.1` اجرا می‌شود.
+SamAI drafts Instagram comment replies with a two-stage Persian ThinkTank: a drafting team followed by an independent critic. Existing prompts, creator voice, thread context, cutoff date, and duplicate-reply checks are retained.
 
-## شروع
+## Runtime design
 
-۱. محیط مجازی و `.env` موجود پروژه را نگه دارید. فایل `.env.example` فقط نمونهٔ متغیرهاست و اعتبارنامهٔ واقعی ندارد.
+Supabase is the only scheduler and source of shared queue/control state. Its Cron dispatches one GitHub Actions Python worker every 90 minutes; GitHub has no separate worker schedule, and Vercel does not run a comment worker. Two alternating Supabase Cron entries implement the 90-minute interval. Concurrency controls and a database advisory lock prevent overlapping runs.
 
-۲. در PowerShell:
+Each run can process up to 400 eligible items, including replies to existing comments. Installing the schedule starts one bounded catch-up run before recurring runs. This is a ceiling, not a guarantee: Meta security/rate-limit circuits, Gemini quota, and the emergency stop take precedence. Unprocessed work stays queued. The dashboard does not poll the database in the background.
 
-```powershell
-cd C:\Users\Jafar\Downloads\SamAI
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m unittest discover -s . -p "test_*.py"
-```
+The worker uses Instagram polling to discover eligible comments on existing media. Meta webhook coverage for Reels is not available; changing this to webhook-only would miss Reel comments. The current controlled polling is intentionally limited to each scheduled cycle and configured page bounds.
 
-۳. برنامه را با `start_samai.bat` اجرا کنید یا:
+## Database retention and backups
 
-```powershell
-.\.venv\Scripts\python.exe -m uvicorn dashboard:app --host 127.0.0.1 --port 8000
-```
+Automatic cleanup removes only old usage/API diagnostics and terminal webhook receipts. It preserves comments, media, reply history, thread context, and creator corrections. Do not truncate or recreate the Supabase project. The separate encrypted backup workflow needs GitHub secrets `SUPABASE_BACKUP_DB_URL` and `BACKUP_ENCRYPTION_KEY`; database dumps do not include Storage objects.
 
-داشبورد: <http://127.0.0.1:8000>
+## Local development
 
-## حالت آزمایشی و انتشار
+1. Copy `.env.example` to `.env` and configure local secrets.
+2. Keep `DRY_RUN=true` and `AUTO_PUBLISH=false` during local development.
+3. Run `python -m uvicorn dashboard:app --host 127.0.0.1 --port 8000`.
+4. Tests use mocked Meta/Gemini responses and temporary SQLite databases; they do not publish comments.
 
-انتشار واقعی به‌صورت پیش‌فرض خاموش است. ابتدا داشبورد را باز کنید، «اجرای یک چرخه» را بزنید و پیش‌نویس‌ها و خطاهای اتصال/مجوز را بررسی کنید. برای اجرای مداوم، «شروع کارگر» را بزنید.
+## Production setup
 
-برای فعال‌سازی خودکار در داشبورد، تیک «حالت آزمایشی» را بردارید، تیک «فعال‌سازی انتشار خودکار در تولید» را بزنید و تنظیمات را ذخیره کنید. هر دو مقدار `DRY_RUN=false` و `AUTO_PUBLISH=true` لازم‌اند؛ داشبورد این دو را هم‌زمان تنظیم می‌کند. سپس کارگر را اجرا کنید. کلید مکث سراسری و توقف اضطراری فوراً جلوی پردازش و انتشار بیشتر را می‌گیرند.
-
-Meta مستند می‌کند که پاسخ مستقیم از `POST /{ig-comment-id}/replies` انجام می‌شود و توکن/مجوزهای `instagram_basic`, `instagram_manage_comments`, `pages_show_list`, `page_read_engagement` لازم است؛ در برخی نقش‌های Business Manager مجوز تبلیغاتی دیگری هم لازم می‌شود. خطای دسترسی در تاریخچه به‌صورت خلاصه ثبت می‌شود. حساب باید واجد شرایط API و توکن دارای مجوز باشد.
-
-۱۹ شناسهٔ `comments.json` برای رگرسیون محلی نگه داشته شده‌اند و برای همیشه از انتشار خودکار مستثنا هستند. هیچ دادهٔ تاریخچه‌ای از فایل `generated_replies.json` به صف انتشار منتقل نمی‌شود.
-
-## هزینه، حریم خصوصی و عملیات
-
-- مدل روی `gemini-3.5-flash-lite` ثابت است و fallback به مدل پولی ندارد. اگر مدل یا سهمیه در دسترس نباشد، کار متوقف/برای تلاش محدود بعدی نگه داشته می‌شود.
-- سقف درخواست/توکن/انتشار و تعداد کامنت هر چرخه در `.env.example` قابل تنظیم‌اند؛ quota واقعی حساب Gemini را از AI Studio بررسی کنید.
-- برای نزدیک‌شدن به سقف زمینهٔ مدل، هر دسته علاوه بر تعداد کامنت با بودجهٔ اندازهٔ ورودی (`MAX_BATCH_CHARS`) هم تقسیم می‌شود.
-- پردازش کامنت از نیمه‌شب محلی برلین در اولین اجرای برنامه آغاز می‌شود؛ تاریخ شروع در SQLite ثابت می‌ماند. فقط کامنت‌هایی با timestamp معتبر اینستاگرام از آن تاریخ به بعد وارد صف می‌شوند. تاریخ‌های داشبورد با تقویم میلادی و منطقهٔ زمانی برلین نمایش داده می‌شوند.
-- کپشن و متن کامنت به‌عنوان ورودی غیرقابل‌اعتماد به Gemini داده می‌شوند؛ نام کاربری ارسال و در SQLite ذخیره نمی‌شود.
-- دیتابیس محلی `samai.sqlite3` است. نگهداری پیش‌فرض ۱۸۰ روز است. برای پاک‌کردن همهٔ تاریخچه، برنامه را متوقف و دیتابیس را حذف کنید.
-- راستی‌آزمایی بیرونی به‌طور پیش‌فرض غیرفعال است؛ سیستم منبع یا استناد ساختگی تولید نمی‌کند.
-- تنظیم‌های داشبورد در SQLite ماندگارند؛ متن شخصیت و دستورالعمل در `prompts/` ذخیره می‌شود.
-- درخواست انتشار Graph API بدون retry خودکار فرستاده می‌شود. اگر پاسخ مبهم یا برنامه متوقف شود، پیش از هر تلاش بعدی پاسخ‌های موجود از اینستاگرام خوانده می‌شوند.
-
-## ساختار
-
-`instagram_api.py` اتصال Meta، `think_tank.py` دو مرحلهٔ Gemini، `worker.py` صف و زمان‌بندی، `database.py` حافظه، `dashboard.py` API وب، `fact_checker.py` رابط بررسی واقعیت، `prompts/` شخصیت و نقش‌ها و `tests/` آزمون‌های آفلاین را فراهم می‌کنند.
+See [DEPLOY_GITHUB_SUPABASE.md](DEPLOY_GITHUB_SUPABASE.md). Production setup is intentionally separate from local changes: no workflow, Supabase Cron, token, or live Instagram reply is changed by this repository audit alone.
