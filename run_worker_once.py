@@ -7,6 +7,20 @@ from database import db
 from worker import worker
 
 
+def safe_failure_label(value):
+    value = value or ""
+    lowered = value.lower()
+    if "quota" in lowered or "resourceexhausted" in lowered or "429" in lowered:
+        return "provider_quota_or_rate_limit"
+    if lowered.startswith("reply_check_failed_http_"):
+        return value[:50]
+    if lowered in {"meta_rate_limit", "meta_security_or_permission_error", "uncertain_publication"}:
+        return lowered
+    if value.isascii() and value.replace("_", "").isalnum() and len(value) <= 40:
+        return value
+    return "redacted_provider_error"
+
+
 def print_stats(settings):
     since = (datetime.now(timezone.utc) - timedelta(minutes=90)).isoformat()
     with db.connect() as conn:
@@ -18,8 +32,17 @@ def print_stats(settings):
             "FROM comments WHERE status IN ('pending','retry','drafted','processing','uncertain') "
             "AND source_timestamp>=? GROUP BY status", (config.comment_cutoff_utc,)
         ).fetchall()
+        failures = conn.execute(
+            "SELECT status,COALESCE(error,'') AS error,COUNT(*) AS count FROM comments "
+            "WHERE updated_at>=? AND status IN ('retry','error') GROUP BY status,error ORDER BY count DESC LIMIT 10",
+            (since,),
+        ).fetchall()
     print("Recent statuses: " + ", ".join(f"{r['status']}={r['count']}" for r in recent))
     print("Open queue: " + (", ".join(f"{r['status']}={r['count']}" for r in queue) or "empty"))
+    print("Recent failure types: " + (", ".join(
+        f"{r['status']}:{safe_failure_label(r['error'])}={r['count']}"
+        for r in failures
+    ) or "none"))
     usage = db.usage_today()
     print(f"Gemini usage: {usage['requests']} requests, {usage['tokens']} tokens")
     print(f"Published today: {usage['publications']}")
