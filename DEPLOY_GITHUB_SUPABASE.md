@@ -4,7 +4,7 @@
 
 Supabase Cron is the only scheduler. Two alternating Cron entries produce one dispatch every 90 minutes; there is no comment-worker schedule in GitHub or Vercel. Supabase Cron dispatches the GitHub Actions Python worker because the AI pipeline is Python. GitHub concurrency and a PostgreSQL advisory lock prevent overlapping cycles.
 
-Installing the Cron SQL queues one immediate catch-up run, then the recurring 90-minute schedule handles the remaining queue. A run discovers eligible comments from the configured cutoff date, including nested comments, and processes up to 400 queued items. Up to 400 is a ceiling per cycle, not a promise: Gemini quota, Meta rate limits, security errors, the emergency stop, and existing reply checks can pause or defer work. Deferred items stay in the database for a later run. The job timeout is 6 hours. Only the owner can enable/disable the workflow or set the database emergency stop.
+Installing the Cron SQL queues one immediate catch-up run, then the recurring 90-minute schedule handles the remaining queue. Routine runs process signed webhook events and check only the newest 10 Reels for comments; the Reel count is configurable from dashboard settings (0?50). A catch-up/reconcile operation performs a bounded full media scan. Each run processes up to 400 queued items. Up to 400 is a ceiling per cycle, not a promise: Gemini quota, Meta rate limits, security errors, the emergency stop, and existing reply checks can pause or defer work. Deferred items stay in the database for a later run. The job timeout is 6 hours. Only the owner can enable/disable the workflow or set the database emergency stop.
 
 ## Required settings before rollout
 

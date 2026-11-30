@@ -205,11 +205,25 @@ class InstagramAPI:
             path, params = next_url, {}
 
     def media(self):
-        fields = "id,caption,media_type,timestamp,comments_count"
+        fields = "id,caption,media_type,media_product_type,timestamp,comments_count"
         for i, item in enumerate(self.pages(f"{config.instagram_user_id}/media", {"fields": fields, "limit": 50})):
             if i >= config.max_media:
                 break
             yield item
+
+    def recent_reels(self, limit=None):
+        """Return only the newest configured number of Reels within the bounded media window."""
+        limit = config.max_recent_reels if limit is None else max(0, int(limit))
+        if limit == 0:
+            return
+        count = 0
+        for item in self.media():
+            if str(item.get("media_product_type") or "").upper() != "REELS":
+                continue
+            yield item
+            count += 1
+            if count >= limit:
+                break
 
     def comments(self, media_id):
         fields = "id,text,timestamp,from{id,username},username,parent_id,hidden,replies{id,text,timestamp,from{id,username},username,parent_id,hidden}"

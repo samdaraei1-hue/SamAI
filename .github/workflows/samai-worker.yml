@@ -39,6 +39,7 @@ jobs:
       WORKER_OPERATION: ${{ github.event.inputs.operation || 'scheduled' }}
       MAX_REPLIES_PER_CYCLE: "400"
       MAX_WORKER_ITEMS_PER_CYCLE: "400"
+      MAX_RECENT_REELS: "10"
       MAX_PUBLICATIONS_DAY: "6400"
       MAX_GEMINI_REQUESTS_DAY: "0"
       MAX_GEMINI_TOKENS_DAY: "0"

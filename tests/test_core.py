@@ -92,6 +92,17 @@ class CoreTests(unittest.TestCase):
                 self.assertEqual([x["id"] for x in api.pages("media")], ["1", "2"])
         self.assertEqual(len(session.calls), 2)
 
+    def test_recent_reels_reconciliation_only_returns_latest_configured_reels(self):
+        api = InstagramAPI(Session([]))
+        media = [
+            {"id": "reel-1", "media_product_type": "REELS"},
+            {"id": "post-1", "media_product_type": "FEED"},
+            {"id": "reel-2", "media_product_type": "REELS"},
+            {"id": "reel-3", "media_product_type": "REELS"},
+        ]
+        with patch.object(api, "media", return_value=iter(media)):
+            self.assertEqual([x["id"] for x in api.recent_reels(2)], ["reel-1", "reel-2"])
+
     def test_rate_limit_honors_provider_cooldown_without_same_cycle_retry(self):
         session = Session([Response({"error": {"code": 4, "message": "Slow down", "fbtrace_id": "trace"}}, 429, {"Retry-After": "60"})])
         with tempfile.TemporaryDirectory() as tmp:

@@ -6,9 +6,9 @@ SamAI drafts Instagram comment replies with a two-stage Persian ThinkTank: a dra
 
 Supabase is the only scheduler and source of shared queue/control state. Its Cron dispatches one GitHub Actions Python worker every 90 minutes; GitHub has no separate worker schedule, and Vercel does not run a comment worker. Two alternating Supabase Cron entries implement the 90-minute interval. Concurrency controls and a database advisory lock prevent overlapping runs.
 
-Each run can process up to 400 eligible items, including replies to existing comments. Installing the schedule starts one bounded catch-up run before recurring runs. This is a ceiling, not a guarantee: Meta security/rate-limit circuits, Gemini quota, and the emergency stop take precedence. Unprocessed work stays queued. The dashboard does not poll the database in the background.
+Routine runs process comments delivered by verified Instagram webhooks and reconcile only the newest 10 Reels. The Reels limit is configurable in dashboard settings (0?50). Each run can process up to 400 eligible items, including replies to existing comments. A one-time catch-up scans media to recover the existing backlog; full scans remain available through manual reconciliation. Meta security/rate-limit circuits, Gemini quota, and the emergency stop take precedence. Unprocessed work stays queued. The dashboard does not poll the database in the background.
 
-The worker uses Instagram polling to discover eligible comments on existing media. Meta webhook coverage for Reels is not available; changing this to webhook-only would miss Reel comments. The current controlled polling is intentionally limited to each scheduled cycle and configured page bounds.
+Meta webhooks deliver new comments on supported media into the queue. Meta currently documents that Reels are not supported by comment webhooks, so routine runs separately reconcile only the newest 10 Reels. The dashboard setting can adjust this count. A full media scan remains available for one-time catch-up or manual repair.
 
 ## Database retention and backups
 

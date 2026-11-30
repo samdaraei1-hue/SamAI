@@ -45,11 +45,13 @@ class SafetyTests(unittest.TestCase):
              patch.object(run_worker_once.config, "global_pause", False), \
              patch.object(run_worker_once.config, "emergency_stop", False), \
              patch.object(run_worker_once.db, "meta_gate", return_value=(True, None)):
-            for operation, expected_discovery in (("scheduled", False), ("catchup", True), ("reconcile", True)):
+            for operation, expected_discovery, expected_reels in (
+                ("scheduled", False, True), ("catchup", True, False), ("reconcile", True, False)
+            ):
                 with self.subTest(operation=operation), patch.dict(os.environ, {"WORKER_OPERATION": operation}), \
                      patch.object(run_worker_once.worker, "cycle", return_value={"found": 0, "processed": 0}) as cycle:
                     run_worker_once.main()
-                    cycle.assert_called_once_with(discover=expected_discovery)
+                    cycle.assert_called_once_with(discover=expected_discovery, reconcile_reels=expected_reels)
 
     def test_worker_api_requires_shared_secret_and_runs_only_one_cycle(self):
         from fastapi.testclient import TestClient

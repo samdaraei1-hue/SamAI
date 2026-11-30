@@ -48,8 +48,9 @@ def main():
     # The routine schedule consumes only webhook-enqueued work. Full media
     # discovery is reserved for one-off backlog recovery and manual repair.
     discover = operation in {"catchup", "reconcile"}
-    result = worker.cycle(discover=discover)
-    mode = "reconciliation" if discover else "webhook queue"
+    reconcile_reels = operation == "scheduled"
+    result = worker.cycle(discover=discover, reconcile_reels=reconcile_reels)
+    mode = "full reconciliation" if discover else "webhook queue + recent Reels" if reconcile_reels else "webhook queue"
     print(f"Cycle complete ({mode}): discovered {result['found']} media; processed {result['processed']} comments.")
 
 

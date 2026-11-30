@@ -48,6 +48,7 @@ class Config:
         self.max_publications_day = _int("MAX_PUBLICATIONS_DAY", 6400, 0)
         self.max_retries = _int("MAX_RETRIES", 3, 0)
         self.max_media = _int("MAX_MEDIA_PER_CYCLE", 50, 1)
+        self.max_recent_reels = _int("MAX_RECENT_REELS", 10, 0)
         self.max_pages = _int("MAX_PAGES_PER_EDGE", 20, 1)
         # Meta does not publish one fixed daily request cap for every app/account.
         # Zero means rely on Meta's usage headers and throttle errors, not a guess.
@@ -68,6 +69,7 @@ class Config:
             "poll_seconds": self.poll_seconds, "batch_size": self.batch_size,
             "max_replies_cycle": self.max_replies_cycle, "max_requests_day": self.max_requests_day,
             "max_tokens_day": self.max_tokens_day, "max_publications_day": self.max_publications_day,
+            "max_recent_reels": self.max_recent_reels,
             "retention_days": self.retention_days, "dry_run": self.dry_run,
             "auto_publish": self.auto_publish, "global_pause": self.global_pause,
             "emergency_stop": self.emergency_stop, "model": self.model,
@@ -81,7 +83,7 @@ class Config:
 
     def update(self, values: dict) -> None:
         allowed = {"poll_seconds", "batch_size", "max_replies_cycle", "max_requests_day",
-                   "max_tokens_day", "max_publications_day", "retention_days", "dry_run",
+                   "max_tokens_day", "max_publications_day", "max_recent_reels", "retention_days", "dry_run",
                    "auto_publish", "global_pause", "emergency_stop"}
         for key, value in values.items():
             if key == "comment_cutoff_date":
@@ -98,8 +100,10 @@ class Config:
             if isinstance(getattr(self, key), bool):
                 if not isinstance(value, bool):
                     raise ValueError(f"{key} must be boolean")
-            elif not isinstance(value, int) or value < (30 if key == "poll_seconds" else 0 if key in {"max_requests_day", "max_tokens_day", "max_publications_day"} else 1):
+            elif not isinstance(value, int) or value < (30 if key == "poll_seconds" else 0 if key in {"max_requests_day", "max_tokens_day", "max_publications_day", "max_recent_reels"} else 1):
                 raise ValueError(f"invalid {key}")
+            elif key == "max_recent_reels" and value > 50:
+                raise ValueError("max_recent_reels must be between 0 and 50")
             setattr(self, key, value)
 
 
