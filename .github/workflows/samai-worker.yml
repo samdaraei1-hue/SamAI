@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Apply the schema migration, install the scheduler, or inspect/process the queue
+        description: Apply the schema migration, install the scheduler, process the webhook queue, or reconcile media
         required: true
         type: choice
         options:
@@ -13,6 +13,7 @@ on:
           - install-scheduler
           - scheduled
           - catchup
+          - reconcile
           - stats
 
 permissions:

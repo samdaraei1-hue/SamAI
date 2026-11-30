@@ -39,14 +39,18 @@ def main():
     if operation == "stats":
         print_stats(settings)
         return
-    if operation not in {"scheduled", "catchup"}:
+    if operation not in {"scheduled", "catchup", "reconcile"}:
         raise RuntimeError("Unsupported worker operation")
     if config.global_pause or config.emergency_stop or settings.get("meta_circuit_open"):
         print("Operator pause or Meta circuit is active; queue left untouched.")
         return
 
-    result = worker.cycle(discover=True)
-    print(f"Cycle complete: discovered {result['found']} media; processed {result['processed']} comments.")
+    # The routine schedule consumes only webhook-enqueued work. Full media
+    # discovery is reserved for one-off backlog recovery and manual repair.
+    discover = operation in {"catchup", "reconcile"}
+    result = worker.cycle(discover=discover)
+    mode = "reconciliation" if discover else "webhook queue"
+    print(f"Cycle complete ({mode}): discovered {result['found']} media; processed {result['processed']} comments.")
 
 
 if __name__ == "__main__":
