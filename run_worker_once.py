@@ -37,12 +37,20 @@ def print_stats(settings):
             "WHERE updated_at>=? AND status IN ('retry','error') GROUP BY status,error ORDER BY count DESC LIMIT 10",
             (since,),
         ).fetchall()
+        nested = conn.execute(
+            "SELECT status,COUNT(*) AS count,MIN(source_timestamp) AS oldest FROM comments "
+            "WHERE parent_comment_id IS NOT NULL AND source_timestamp>=? GROUP BY status ORDER BY status",
+            (config.comment_cutoff_utc,),
+        ).fetchall()
     print("Recent statuses: " + ", ".join(f"{r['status']}={r['count']}" for r in recent))
     print("Open queue: " + (", ".join(f"{r['status']}={r['count']}" for r in queue) or "empty"))
     print("Recent failure types: " + (", ".join(
         f"{r['status']}:{safe_failure_label(r['error'])}={r['count']}"
         for r in failures
     ) or "none"))
+    print("Nested replies by status: " + (", ".join(
+        f"{r['status']}={r['count']} (oldest {r['oldest']})" for r in nested
+    ) or "none found in the configured date window"))
     usage = db.usage_today()
     print(f"Gemini usage: {usage['requests']} requests, {usage['tokens']} tokens")
     print(f"Published today: {usage['publications']}")

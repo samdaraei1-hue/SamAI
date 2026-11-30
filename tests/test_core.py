@@ -103,6 +103,17 @@ class CoreTests(unittest.TestCase):
         with patch.object(api, "media", return_value=iter(media)):
             self.assertEqual([x["id"] for x in api.recent_reels(2)], ["reel-1", "reel-2"])
 
+    def test_comment_edge_expands_recent_replies_as_separate_items(self):
+        timestamp = config.comment_cutoff_utc
+        session = Session([Response({"data": [{
+            "id": "parent", "text": "main comment", "timestamp": timestamp,
+            "replies": {"data": [{"id": "child", "text": "thread reply", "timestamp": timestamp}]},
+        }]})])
+        comments = list(InstagramAPI(session).comments("media-1"))
+        self.assertEqual([item["id"] for item in comments], ["parent", "child"])
+        self.assertEqual(comments[1]["parent_id"], "parent")
+        self.assertIn("main comment", comments[1]["thread_context"])
+
     def test_think_tank_splits_a_model_batch_when_ids_do_not_match(self):
         import think_tank as module
         original_db = module.db
