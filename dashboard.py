@@ -312,15 +312,26 @@ def _send_direct_message_text(message_id: str):
     try:
         response = requests.post(
             f"{config.graph_base}/{config.facebook_page_id}/messages",
-            data={"access_token": config.facebook_page_access_token,
-                  **{key: json.dumps(value) if isinstance(value, (dict, list)) else value
-                     for key, value in payload.items()}},
+            params={"access_token": config.facebook_page_access_token},
+            json=payload,
             timeout=(10, 30),
         )
         data = response.json()
         if not response.ok or not data.get("message_id"):
             db.update_direct_message(message_id, status="text_send_error")
-            logging.getLogger("samai.dm").warning("Meta rejected DM text reply (HTTP %s)", response.status_code)
+            error = data.get("error") if isinstance(data, dict) else None
+            logger = logging.getLogger("samai.dm")
+            if isinstance(error, dict):
+                message_text = str(error.get("message") or "")[:400]
+                if config.facebook_page_access_token:
+                    message_text = message_text.replace(config.facebook_page_access_token, "[redacted]")
+                logger.warning(
+                    "Meta rejected DM text reply (HTTP %s, code %s, subcode %s, type %s, fbtrace %s): %s",
+                    response.status_code, error.get("code"), error.get("error_subcode"),
+                    error.get("type"), error.get("fbtrace_id"), message_text,
+                )
+            else:
+                logger.warning("Meta rejected DM text reply (HTTP %s, non-JSON error)", response.status_code)
             return {"sent": False}
     except (requests.RequestException, ValueError):
         # A timeout can mean Meta accepted the reply, so do not retry blindly.

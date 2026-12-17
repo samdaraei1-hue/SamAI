@@ -92,6 +92,7 @@ function statusLabel(status) {
     drafted: 'پیش‌نویس', published: 'منتشرشده', skipped: 'ردشده', error: 'خطا', retry: 'تلاش دوباره',
     received: 'دریافت‌شده', drafting: 'در حال آماده‌سازی', unsupported: 'پشتیبانی‌نشده',
     audio_sending: 'در حال ارسال ویس', audio_sent: 'ویس ارسال‌شده', audio_send_error: 'خطای ارسال ویس',
+    text_send_error: 'ارسال متن ناموفق', text_send_uncertain: 'نتیجهٔ ارسال متن نامشخص',
     classification_error: 'در انتظار آماده‌سازی پاسخ', classification_permission_error: 'در انتظار آماده‌سازی پاسخ',
     classification_api_error: 'در انتظار آماده‌سازی پاسخ', classification_profile_unavailable: 'در انتظار آماده‌سازی پاسخ',
     ignored_primary: 'در انتظار تنظیم چت', ignored_by_chat: 'نادیده‌گرفته‌شده طبق تنظیم چت',
