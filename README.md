@@ -2,11 +2,17 @@
 
 SamAI drafts Instagram comment replies with a two-stage Persian ThinkTank: a drafting team followed by an independent critic. Existing prompts, creator voice, thread context, cutoff date, and duplicate-reply checks are retained.
 
+## Instagram Direct Messages
+
+The owner inbox accepts signed Instagram `messages` webhook events, stores incoming text and audio attachment metadata, and prepares a private reply with the existing Gemini key, creator voice, and think-tank guidance. Each sender has a dashboard mode: `auto` prepares and sends a text reply, `draft` prepares a reply for review, or `ignore` skips that sender. The local SamInstaVoAI automation can add and send a voice reply for chats in `auto` mode when the laptop is available. Incoming audio is passed to Gemini for understanding and reply drafting. Sending requires a linked Facebook Page access token with messaging permission and is limited to the standard 24-hour messaging window. DM processing follows the per-chat mode and does not depend on profile or inbox-folder classification.
+
+Before deploying, apply `supabase/migrations/202612130001_direct_messages.sql` to the existing Supabase database. In Meta, subscribe the existing Instagram webhook to the `messages` field at `https://samai.vercel.app/webhooks/instagram`. The app is currently in Development mode; only app-role/test accounts can exercise the integration until Meta grants the required production access. New DMs are processed after delivery; messages received before the webhook is enabled are not backfilled.
+
 ## Runtime design
 
 Supabase is the only scheduler and source of shared queue/control state. Its Cron dispatches one GitHub Actions Python worker every 90 minutes; GitHub has no separate worker schedule, and Vercel does not run a comment worker. Two alternating Supabase Cron entries implement the 90-minute interval. Concurrency controls and a database advisory lock prevent overlapping runs.
 
-Routine runs process comments delivered by verified Instagram webhooks and reconcile only the newest 10 Reels. The Reels limit is configurable in dashboard settings (0?50). Each run can process up to 400 eligible items, including replies to existing comments. A one-time catch-up scans media to recover the existing backlog; full scans remain available through manual reconciliation. Meta security/rate-limit circuits, Gemini quota, and the emergency stop take precedence. Unprocessed work stays queued. The dashboard does not poll the database in the background.
+Routine runs process comments delivered by verified Instagram webhooks and reconcile only the newest 10 Reels. The Reels limit is configurable in dashboard settings (0?50). Each run can process up to 400 eligible items, including replies to existing comments. A one-time catch-up scans media to recover the existing backlog; full scans remain available through manual reconciliation. Meta security/rate-limit circuits, Gemini quota, and the emergency stop take precedence. Unprocessed comment work stays queued. The dashboard refreshes the DM inbox every 15 seconds while it is open.
 
 Meta webhooks deliver new comments on supported media into the queue. Meta currently documents that Reels are not supported by comment webhooks, so routine runs separately reconcile only the newest 10 Reels. The dashboard setting can adjust this count. A full media scan remains available for one-time catch-up or manual repair.
 

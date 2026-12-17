@@ -7,18 +7,85 @@ import io
 import json
 import logging
 from pathlib import Path
+from urllib.parse import urljoin, urlparse
+from datetime import datetime, timezone
 
-from fastapi import FastAPI, HTTPException, Query, Request
+import requests
+
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from config import ROOT, config
-from database import db
+from database import db, normalize_timestamp
 from worker import worker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 app = FastAPI(title="SamAI", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+
+
+def _trusted_instagram_media_url(url):
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and host.endswith((".cdninstagram.com", ".fbcdn.net", ".fbsbx.com"))
+
+
+def _sniff_audio_mime(data):
+    if data.startswith(b"RIFF") and data[8:12] == b"WAVE":
+        return "audio/wav"
+    if len(data) >= 8 and data[4:8] == b"ftyp":
+        return "audio/mp4"
+    if data.startswith(b"ID3"):
+        return "audio/mpeg"
+    if data.startswith(b"OggS"):
+        return "audio/ogg"
+    if data.startswith(b"#!AMR"):
+        return "audio/amr"
+    if len(data) >= 2 and data[0] == 0xFF and data[1] in (0xF1, 0xF9):
+        return "audio/aac"
+    if data.startswith(b"\x1a\x45\xdf\xa3"):
+        return "audio/webm"
+    return None
+
+
+def _download_instagram_audio(url):
+    current_url = url
+    response = None
+    for _ in range(6):
+        if not _trusted_instagram_media_url(current_url):
+            raise HTTPException(422, "Instagram audio URL redirected to an untrusted host")
+        response = requests.get(current_url, timeout=(5, 15), stream=True, allow_redirects=False)
+        if response.status_code not in {301, 302, 303, 307, 308}:
+            break
+        location = response.headers.get("location")
+        response.close()
+        if not location:
+            raise requests.RequestException("Instagram attachment redirect has no target")
+        current_url = urljoin(current_url, location)
+    else:
+        raise requests.RequestException("Too many redirects for Instagram attachment")
+
+    try:
+        response.raise_for_status()
+        chunks, size = [], 0
+        for chunk in response.iter_content(64 * 1024):
+            if not chunk:
+                continue
+            size += len(chunk)
+            if size > 20 * 1024 * 1024:
+                raise HTTPException(413, "Audio attachment exceeds the 20 MB draft limit")
+            chunks.append(chunk)
+        data = b"".join(chunks)
+        if not data:
+            raise requests.RequestException("Instagram returned an empty audio attachment")
+        declared_mime = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        mime = declared_mime if declared_mime.startswith("audio/") else _sniff_audio_mime(data)
+        if not mime:
+            raise HTTPException(422, "Instagram attachment is not a recognized audio format")
+        return data, mime
+    finally:
+        response.close()
 
 
 @app.middleware("http")
@@ -67,7 +134,14 @@ def parse_instagram_comment_events(payload: dict, expected_user_id: str):
         timestamp = None
         if isinstance(event_time, (int, float)):
             from datetime import datetime, timezone
-            timestamp = datetime.fromtimestamp(event_time, timezone.utc).isoformat()
+            # Instagram message webhooks can express entry.time in milliseconds,
+            # while other Instagram events use Unix seconds.
+            if abs(event_time) >= 100_000_000_000:
+                event_time /= 1000
+            try:
+                timestamp = datetime.fromtimestamp(event_time, timezone.utc).isoformat()
+            except (OverflowError, OSError, ValueError):
+                timestamp = None
         for change in entry.get("changes", []):
             if change.get("field") != "comments":
                 continue
@@ -85,9 +159,50 @@ def parse_instagram_comment_events(payload: dict, expected_user_id: str):
     return events
 
 
+def parse_instagram_message_events(payload: dict, expected_user_id: str):
+    """Extract inbound Instagram DMs; ignore echoes and messages sent by the owner."""
+    if not isinstance(payload, dict) or payload.get("object") != "instagram":
+        return []
+    events = []
+    for entry in payload.get("entry", []):
+        owner_id = str(entry.get("id") or "")
+        if expected_user_id and owner_id != expected_user_id:
+            continue
+        for event in entry.get("messaging", []):
+            message = event.get("message") or {}
+            sender = str((event.get("sender") or {}).get("id") or "")
+            recipient = str((event.get("recipient") or {}).get("id") or owner_id)
+            if not message.get("mid") or not sender or message.get("is_echo") or sender == expected_user_id:
+                continue
+            attachments = []
+            for item in message.get("attachments", []) or []:
+                payload_data = item.get("payload") or {}
+                attachments.append({
+                    "type": str(item.get("type") or "file")[:30],
+                    "url": str(payload_data.get("url") or "")[:2000],
+                    "mime_type": str(payload_data.get("mime_type") or "")[:100],
+                })
+            event_time = event.get("timestamp")
+            timestamp = None
+            if isinstance(event_time, (int, float)):
+                from datetime import datetime, timezone
+                timestamp = datetime.fromtimestamp(event_time / 1000, timezone.utc).isoformat()
+            events.append({
+                "id": str(message["mid"]), "sender_id": sender, "recipient_id": recipient,
+                "text": str(message.get("text") or "")[:10000],
+                "attachments": attachments, "event_timestamp": timestamp,
+            })
+    return events
+
+
 @app.get("/", response_class=HTMLResponse)
 def home():
     return (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+def privacy_policy():
+    return (ROOT / "templates" / "privacy.html").read_text(encoding="utf-8")
 
 
 @app.get("/api/status")
@@ -102,6 +217,7 @@ def status():
             "webhooks_ready": bool(config.meta_app_secret and config.meta_webhook_verify_token),
             "worker_auth_ready": bool(config.worker_shared_secret),
             "dashboard_auth_ready": bool(config.dashboard_api_key),
+            "dm_audio_send_ready": bool(config.facebook_page_id and config.facebook_page_access_token),
             "ready": bool(config.instagram_token and config.instagram_user_id and config.gemini_api_key)}
 
 
@@ -119,7 +235,7 @@ def verify_instagram_webhook(
 
 
 @app.post("/webhooks/instagram")
-async def receive_instagram_webhook(request: Request):
+async def receive_instagram_webhook(request: Request, background_tasks: BackgroundTasks):
     if not config.meta_app_secret:
         raise HTTPException(503, "Meta webhook signature verification is not configured")
     content_length = request.headers.get("content-length")
@@ -136,8 +252,287 @@ async def receive_instagram_webhook(request: Request):
     except (TypeError, ValueError):
         raise HTTPException(400, "Invalid JSON payload") from None
     events = parse_instagram_comment_events(payload, config.instagram_user_id)
+    messages = parse_instagram_message_events(payload, config.instagram_user_id)
     inserted = db.enqueue_webhook_events(events)
-    return {"received": inserted}
+    new_message_ids = db.enqueue_direct_messages(messages)
+    for message_id in new_message_ids:
+        background_tasks.add_task(_prepare_dm_in_background, message_id)
+    return {"received": inserted, "messages_received": len(messages), "drafts_queued": len(new_message_ids)}
+
+
+def _prepare_dm_in_background(message_id: str):
+    try:
+        message = db.get_direct_message(message_id)
+        if not message:
+            return
+        sender_mode = db.get_dm_sender_mode(message["sender_id"])
+        if sender_mode == "ignore":
+            db.update_direct_message(message_id, status="ignored_by_chat")
+            return
+        result = draft_direct_message(message_id)
+        # Re-read the per-chat setting after generation in case the owner
+        # changed it while the draft was being prepared.
+        sender_mode = db.get_dm_sender_mode(message["sender_id"])
+        if sender_mode == "ignore":
+            db.update_direct_message(message_id, status="ignored_by_chat")
+        elif sender_mode == "auto" and result.get("reply") and result.get("status") == "drafted":
+            _send_direct_message_text(message_id)
+    except HTTPException as exc:
+        logging.getLogger("samai.dm").warning("DM draft task did not complete (HTTP %s)", exc.status_code)
+    except (requests.RequestException, ValueError, TypeError) as exc:
+        logging.getLogger("samai.dm").warning("DM processing could not complete (%s)", type(exc).__name__)
+        db.update_direct_message(message_id, status="error")
+
+
+def _send_direct_message_text(message_id: str):
+    if not config.facebook_page_id or not config.facebook_page_access_token:
+        db.update_direct_message(message_id, status="text_send_error")
+        return {"sent": False}
+    message = db.get_direct_message(message_id)
+    if not message or not message.get("reply"):
+        raise HTTPException(409, "A drafted reply is required before sending text")
+    if db.get_dm_sender_mode(message["sender_id"]) != "auto":
+        return {"sent": False, "status": "per_chat_mode"}
+    if message.get("status") in {"text_sent", "audio_sending", "audio_sent"}:
+        return {"sent": True, "already_sent": True}
+    if not db.claim_direct_message_text_send(message_id):
+        latest = db.get_direct_message(message_id) or {}
+        if latest.get("status") in {"text_sent", "audio_sending", "audio_sent"}:
+            return {"sent": True, "already_sent": True}
+        return {"sent": False, "status": latest.get("status")}
+    received_at = normalize_timestamp(message.get("event_timestamp") or message.get("created_at"))
+    if not received_at or (datetime.now(timezone.utc) - datetime.fromisoformat(received_at)).total_seconds() > 24 * 60 * 60:
+        db.update_direct_message(message_id, status="text_send_error")
+        return {"sent": False, "error": "messaging_window_expired"}
+    payload = {
+        "recipient": {"id": str(message["sender_id"])},
+        "messaging_type": "RESPONSE",
+        "message": {"text": str(message["reply"])[:1000]},
+    }
+    try:
+        response = requests.post(
+            f"{config.graph_base}/{config.facebook_page_id}/messages",
+            data={"access_token": config.facebook_page_access_token,
+                  **{key: json.dumps(value) if isinstance(value, (dict, list)) else value
+                     for key, value in payload.items()}},
+            timeout=(10, 30),
+        )
+        data = response.json()
+        if not response.ok or not data.get("message_id"):
+            db.update_direct_message(message_id, status="text_send_error")
+            logging.getLogger("samai.dm").warning("Meta rejected DM text reply (HTTP %s)", response.status_code)
+            return {"sent": False}
+    except (requests.RequestException, ValueError):
+        # A timeout can mean Meta accepted the reply, so do not retry blindly.
+        db.update_direct_message(message_id, status="text_send_uncertain")
+        return {"sent": False, "uncertain": True}
+    db.update_direct_message(message_id, status="text_sent")
+    return {"sent": True, "message_id": data["message_id"]}
+
+
+@app.get("/api/direct-messages")
+def direct_messages(
+    limit: int = Query(default=25, ge=1, le=100),
+    page: int = Query(default=1, ge=1),
+    status: str | None = Query(default=None, max_length=40),
+    q: str = Query(default="", max_length=200),
+    category: str | None = Query(default=None, pattern="^(general|requests)$"),
+):
+    total = db.direct_messages_count(status=status, query=q, category=category)
+    pages = max(1, (total + limit - 1) // limit)
+    page = min(page, pages)
+    messages = db.direct_messages(limit, (page - 1) * limit, status=status, query=q, category=category)
+    settings = db.get_settings()
+    for message in messages:
+        message["sender_mode"] = settings.get(f"dm_sender_mode:{message['sender_id']}", "auto")
+    return {
+        "messages": messages,
+        "total": total, "page": page, "pages": pages, "limit": limit,
+    }
+
+
+@app.put("/api/direct-messages/senders/{sender_id}/settings")
+async def update_dm_sender_settings(
+    sender_id: str, request: Request, background_tasks: BackgroundTasks
+):
+    try:
+        body = await request.json()
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Invalid settings payload") from None
+    mode = body.get("mode") if isinstance(body, dict) else None
+    if mode not in {"auto", "draft", "ignore"}:
+        raise HTTPException(400, "Mode must be auto, draft, or ignore")
+    db.set_dm_sender_mode(sender_id, mode)
+    message_ids = db.recover_unprocessed_dms_for_sender(sender_id, mode)
+    for message_id in message_ids:
+        background_tasks.add_task(_prepare_dm_in_background, message_id)
+    return {"sender_id": sender_id, "mode": mode, "queued": len(message_ids)}
+
+
+@app.post("/api/direct-messages/{message_id}/retry")
+async def retry_direct_message(message_id: str, background_tasks: BackgroundTasks):
+    message = db.get_direct_message(message_id)
+    if not message:
+        raise HTTPException(404, "Direct message not found")
+    if message.get("reply"):
+        raise HTTPException(409, "This direct message already has a reply")
+    if db.get_dm_sender_mode(message["sender_id"]) == "ignore":
+        db.update_direct_message(message_id, status="ignored_by_chat")
+        return {"queued": False, "status": "ignored_by_chat"}
+    db.update_direct_message(message_id, status="received")
+    background_tasks.add_task(_prepare_dm_in_background, message_id)
+    return {"queued": True}
+
+
+@app.post("/api/direct-messages/{message_id}/send-audio")
+async def send_direct_message_audio(message_id: str, request: Request):
+    """Send the local WAV through Meta's official Instagram messaging API."""
+    if not config.facebook_page_id or not config.facebook_page_access_token:
+        raise HTTPException(503, "Instagram audio sending is not configured in SamAI")
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].lower()
+    if content_type != "audio/wav":
+        raise HTTPException(415, "Expected an audio/wav file")
+    audio = await request.body()
+    # Keep below Vercel's default function request-body ceiling.
+    if not audio or len(audio) > 4_300_000:
+        raise HTTPException(413, "Audio is empty or exceeds the 4.3 MB transfer limit")
+    if not audio.startswith(b"RIFF") or audio[8:12] != b"WAVE":
+        raise HTTPException(415, "The uploaded audio is not a valid WAV file")
+
+    message = db.get_direct_message(message_id)
+    if not message or not message.get("sender_id"):
+        raise HTTPException(404, "Direct message not found")
+    if db.get_dm_sender_mode(message["sender_id"]) != "auto":
+        raise HTTPException(409, "Automatic audio is disabled for this chat")
+    if message.get("status") == "audio_sent":
+        return {"sent": True, "already_sent": True}
+    if message.get("status") == "audio_sending":
+        raise HTTPException(409, "Audio send is already in progress or needs reconciliation")
+    if not message.get("reply") or message.get("status") not in {"drafted", "text_sent", "audio_send_error"}:
+        raise HTTPException(409, "The text reply must be sent before sending audio")
+    if message.get("status") == "drafted":
+        text_result = _send_direct_message_text(message_id)
+        message = db.get_direct_message(message_id) or message
+        if not text_result.get("sent") and message.get("status") != "text_sent":
+            raise HTTPException(409, "Text reply has not been confirmed yet")
+
+    received_at = normalize_timestamp(message.get("event_timestamp") or message.get("created_at"))
+    if not received_at:
+        raise HTTPException(409, "Could not verify when this DM was received")
+    received_time = datetime.fromisoformat(received_at.replace("Z", "+00:00"))
+    if (datetime.now(timezone.utc) - received_time).total_seconds() > 24 * 60 * 60:
+        raise HTTPException(403, "The Instagram 24-hour messaging window has expired")
+    if not db.claim_direct_message_audio_send(message_id):
+        latest = db.get_direct_message(message_id) or {}
+        if latest.get("status") == "audio_sent":
+            return {"sent": True, "already_sent": True}
+        raise HTTPException(409, "Another audio send is already in progress")
+
+    base = config.graph_base.rstrip("/")
+    upload_url = f"{base}/{config.facebook_page_id}/message_attachments"
+    send_url = f"{base}/{config.facebook_page_id}/messages"
+    upload_message = {"attachment": {"type": "audio", "payload": {"is_reusable": True}}}
+
+    def meta_error(response):
+        try:
+            data = response.json()
+        except ValueError:
+            return f"HTTP {response.status_code}"
+        error = data.get("error") if isinstance(data, dict) else None
+        if not isinstance(error, dict):
+            return f"HTTP {response.status_code}"
+        message = str(error.get("message") or "request rejected")[:240]
+        code = error.get("code")
+        subcode = error.get("error_subcode")
+        reference = f" (code {code}" if code is not None else ""
+        if subcode is not None:
+            reference += f", subcode {subcode}"
+        if reference:
+            reference += ")"
+        return message + reference
+
+    try:
+        uploaded = requests.post(
+            upload_url,
+            data={"access_token": config.facebook_page_access_token,
+                  "platform": "instagram",
+                  "message": json.dumps(upload_message)},
+            files={"filedata": (f"reply-{message_id}.wav", audio, "audio/wav")},
+            timeout=(10, 60),
+        )
+        upload_data = uploaded.json()
+        if not uploaded.ok or not upload_data.get("attachment_id"):
+            db.update_direct_message(message_id, status="audio_send_error")
+            raise HTTPException(502, f"Meta could not upload the reply audio: {meta_error(uploaded)}")
+
+        payload = {
+            "recipient": {"id": str(message["sender_id"])},
+            "messaging_type": "RESPONSE",
+            "message": {"attachment": {"type": "audio", "payload": {
+                "attachment_id": upload_data["attachment_id"]}}},
+        }
+        sent = requests.post(
+            send_url,
+            data={"access_token": config.facebook_page_access_token,
+                  **{key: json.dumps(value) if isinstance(value, (dict, list)) else value
+                     for key, value in payload.items()}},
+            timeout=(10, 60),
+        )
+        sent_data = sent.json()
+        if not sent.ok or not sent_data.get("message_id"):
+            db.update_direct_message(message_id, status="audio_send_error")
+            raise HTTPException(502, f"Meta did not accept the Instagram audio reply: {meta_error(sent)}")
+    except HTTPException:
+        raise
+    except requests.RequestException:
+        # Leave audio_sending on network timeouts: Meta may have accepted it,
+        # so an automatic retry could send a duplicate voice message.
+        raise HTTPException(502, "Could not confirm the result of the Meta audio send") from None
+
+    db.update_direct_message(message_id, status="audio_sent")
+    return {"sent": True, "message_id": sent_data["message_id"]}
+
+
+@app.post("/api/direct-messages/{message_id}/draft")
+def draft_direct_message(message_id: str):
+    from think_tank import think_tank
+    message = db.get_direct_message(message_id)
+    if not message:
+        raise HTTPException(404, "Direct message not found")
+    if message.get("reply"):
+        return {"id": message_id, "reply": message["reply"], "status": message["status"]}
+    audio = next((item for item in message.get("attachments", []) if item.get("type", "").lower() == "audio"), None)
+    audio_data, audio_mime = None, "audio/mp4"
+    if not message.get("text") and audio:
+        url = audio.get("url") or ""
+        if not _trusted_instagram_media_url(url):
+            db.update_direct_message(message_id, status="unsupported")
+            raise HTTPException(422, "Audio attachment URL is unavailable or not trusted")
+        try:
+            audio_data, audio_mime = _download_instagram_audio(url)
+        except HTTPException as exc:
+            if exc.status_code == 422:
+                db.update_direct_message(message_id, status="unsupported")
+            elif exc.status_code == 413:
+                db.update_direct_message(message_id, status="unsupported")
+            raise
+        except requests.RequestException:
+            db.update_direct_message(message_id, status="error")
+            raise HTTPException(503, "Could not retrieve the Instagram audio attachment") from None
+    elif not message.get("text"):
+        db.update_direct_message(message_id, status="unsupported")
+        raise HTTPException(422, "This message has no text or supported audio attachment")
+    if not db.claim_direct_message_draft(message_id):
+        latest = db.get_direct_message(message_id) or message
+        return {"id": message_id, "reply": latest.get("reply"), "status": latest.get("status")}
+    try:
+        reply = think_tank.draft_direct_message(message, audio_data=audio_data, audio_mime=audio_mime)
+    except Exception as exc:
+        logging.getLogger("samai.dm").error("DM draft failed (%s)", type(exc).__name__)
+        db.update_direct_message(message_id, status="error")
+        raise HTTPException(503, "Could not prepare a reply; try again later") from None
+    db.update_direct_message(message_id, status="drafted", reply=reply)
+    return {"id": message_id, "reply": reply, "status": "drafted"}
 
 
 @app.post("/api/internal/worker/cycle")
@@ -153,9 +548,17 @@ def internal_worker_cycle():
 
 
 @app.get("/api/history")
-def history(status: str | None = None, q: str = Query(default="", max_length=200),
-            limit: int = Query(default=400, ge=1, le=400)):
-    return db.dashboard_data(status, q, limit)
+def history(
+    status: str | None = Query(default=None, max_length=40),
+    q: str = Query(default="", max_length=200),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=25, ge=1, le=100),
+):
+    result = db.dashboard_data(status, q, limit, (page - 1) * limit)
+    pages = max(1, (result["comments_total"] + limit - 1) // limit)
+    return result | {
+        "page": page, "pages": pages, "limit": limit,
+    }
 
 
 @app.post("/api/worker/start")

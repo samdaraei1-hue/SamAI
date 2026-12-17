@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="index,follow">
+  <title>Privacy Policy | SamAI</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0c0d10;--panel:#14161b;--line:#262932;--text:#f1f2f4;--muted:#a9abb3;--accent:#e7bb6a}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.75 system-ui,-apple-system,"Segoe UI",sans-serif}
+    main{max-width:860px;margin:0 auto;padding:48px 22px 72px}header,.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:24px}
+    header{margin-bottom:18px}h1{font-size:clamp(28px,5vw,40px);line-height:1.2;margin:0 0 8px}h2{font-size:20px;margin:28px 0 8px;color:var(--accent)}p,li{color:var(--muted)}a{color:var(--accent)}.meta{font-size:14px}
+    ul{padding-left:24px}.notice{border-left:3px solid var(--accent);padding:10px 14px;background:#1a1915;border-radius:6px;color:var(--text)}footer{margin-top:24px;color:var(--muted);font-size:14px}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Privacy Policy</h1>
+    <div class="meta">SamAI Instagram Assistant · Effective date: December 13, 2026</div>
+  </header>
+  <article class="card">
+    <p>This policy explains how SamAI handles information when it is connected to the Sam Energy Instagram professional account. When the account owner enables local voice automation, SamAI prepares a reply draft, receives the generated audio from the owner's computer, and sends that audio reply to the same Instagram conversation through Meta's messaging API.</p>
+
+    <h2>Information processed</h2>
+    <p>When Instagram delivers a new direct message to the connected account, SamAI may process and store:</p>
+    <ul>
+      <li>The sender's Instagram-scoped identifier, message text, message identifier, and timestamp.</li>
+      <li>Attachment type, media URL, and MIME type included with a message. The URL may provide access to the attached media while it remains valid.</li>
+      <li>The reply draft generated for the account owner.</li>
+    </ul>
+    <p>SamAI does not request or store the sender's Instagram password. It does not use direct messages for advertising, sell them, or send them to other Instagram users.</p>
+
+    <h2>How information is used</h2>
+    <p>Message text is used to prepare a suggested reply in the sender's language. If a message contains audio, SamAI retrieves the audio for processing and sends the message content and audio to the Google Gemini API to understand the message and prepare a reply draft. Audio bytes are processed in memory by SamAI and are not saved as audio files by SamAI. The attachment URL and metadata may remain in the stored message record.</p>
+    <p>The account owner can review the message and draft in the SamAI dashboard. If local voice automation is enabled, the generated audio is sent automatically to the person who sent that direct message. The owner can disable this automation in the local SamInstaVoAI tool. Audio reply files are stored on the owner's computer; SamAI forwards the uploaded audio to Meta for delivery and does not store a separate audio copy.</p>
+
+    <h2>Service providers</h2>
+    <p>SamAI relies on Meta to deliver Instagram messages, Vercel to host the dashboard and webhook endpoint, Supabase to store message records, and Google Gemini API to prepare reply drafts. The account owner's computer runs the local text-to-speech software. These providers process information as needed to provide their services and under their own privacy terms.</p>
+
+    <h2>Storage and retention</h2>
+    <p>Direct-message records and reply drafts are stored in the SamAI database for the account owner's inbox and review. There is currently no automatic time-based deletion for these direct-message records. The account owner can request deletion using the contact details below.</p>
+
+    <h2>Access and security</h2>
+    <p>The SamAI dashboard is intended for use by the account owner and is protected by an access key. Information is transmitted to the service over HTTPS. No online service can guarantee absolute security.</p>
+
+    <h2 id="data-deletion">Data access or deletion requests</h2>
+    <p>To ask about, correct, or request deletion of message information processed by SamAI, email <a href="mailto:iesana@yahoo.com">iesana@yahoo.com</a>. Include the Instagram account name, an approximate message date, and enough context to identify the message. Do not send your Instagram password or authentication codes. The request will be reviewed by the Sam Energy account operator.</p>
+
+    <h2>Changes and contact</h2>
+    <p>This policy may be updated when SamAI's data handling changes. The current version will remain available at this URL. For privacy questions, contact <a href="mailto:iesana@yahoo.com">iesana@yahoo.com</a>.</p>
+  </article>
+  <footer>SamAI · Sam Energy</footer>
+</main>
+</body>
+</html>

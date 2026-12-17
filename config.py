@@ -27,6 +27,10 @@ class Config:
     def __init__(self) -> None:
         self.instagram_token = os.getenv("INSTAGRAM_ACCESS_TOKEN", "").strip()
         self.instagram_user_id = os.getenv("INSTAGRAM_USER_ID", "").strip()
+        # Instagram DMs are sent through the Messenger Send API, which needs
+        # the linked Facebook Page ID and a Page access token with messaging access.
+        self.facebook_page_id = os.getenv("FACEBOOK_PAGE_ID", "").strip()
+        self.facebook_page_access_token = os.getenv("FACEBOOK_PAGE_ACCESS_TOKEN", "").strip()
         self.meta_app_secret = os.getenv("META_APP_SECRET", "").strip()
         self.meta_webhook_verify_token = os.getenv("META_WEBHOOK_VERIFY_TOKEN", "").strip()
         self.gemini_api_key = os.getenv("GEMINI_API_KEY", "").strip()

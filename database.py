@@ -171,6 +171,8 @@ class Database:
             CREATE INDEX IF NOT EXISTS meta_api_events_created_idx ON meta_api_events(created_at);
             CREATE TABLE IF NOT EXISTS webhook_events(comment_id TEXT PRIMARY KEY, media_id TEXT NOT NULL, parent_comment_id TEXT, text TEXT NOT NULL DEFAULT '', event_timestamp TEXT, state TEXT NOT NULL DEFAULT 'received', attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, error TEXT);
             CREATE INDEX IF NOT EXISTS webhook_events_state_idx ON webhook_events(state, created_at);
+            CREATE TABLE IF NOT EXISTS direct_messages(id TEXT PRIMARY KEY, sender_id TEXT NOT NULL, recipient_id TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', attachments TEXT NOT NULL DEFAULT '[]', event_timestamp TEXT, status TEXT NOT NULL DEFAULT 'received', reply TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, inbox_category TEXT);
+            CREATE INDEX IF NOT EXISTS direct_messages_created_idx ON direct_messages(created_at DESC);
             CREATE TABLE IF NOT EXISTS worker_locks(name TEXT PRIMARY KEY, owner TEXT NOT NULL, lease_until TEXT NOT NULL);
             """.format(identity="BIGSERIAL PRIMARY KEY" if self.is_postgres else "INTEGER PRIMARY KEY")
             db.executescript(schema)
@@ -181,6 +183,9 @@ class Database:
                 db.execute("ALTER TABLE comments ADD COLUMN parent_comment_id TEXT")
             if "thread_context" not in columns:
                 db.execute("ALTER TABLE comments ADD COLUMN thread_context TEXT NOT NULL DEFAULT ''")
+            dm_columns = {r["name"] for r in db.execute("PRAGMA table_info(direct_messages)")}
+            if "inbox_category" not in dm_columns:
+                db.execute("ALTER TABLE direct_messages ADD COLUMN inbox_category TEXT")
             # Recover interrupted work conservatively: drafts can be regenerated; an
             # in-flight publish must be checked on Instagram before any retry.
             db.execute("UPDATE comments SET status='retry',error='recovered_after_restart' WHERE status='processing'")
@@ -262,7 +267,7 @@ class Database:
             pubs = db.execute("SELECT COUNT(*) n FROM comments WHERE status='published' AND updated_at>=?", (start,)).fetchone()["n"]
         return {"requests": row["requests"], "tokens": row["tokens"], "publications": pubs}
 
-    def dashboard_data(self, status=None, query="", limit=400):
+    def dashboard_data(self, status=None, query="", limit=25, offset=0):
         from config import config
         where, params = ["c.source_timestamp>=?"], [config.comment_cutoff_utc]
         if status:
@@ -271,7 +276,8 @@ class Database:
             where.append("(c.text LIKE ? OR c.reply LIKE ? OR m.caption LIKE ?)"); params.extend([f"%{query}%"] * 3)
         clause = " WHERE " + " AND ".join(where) if where else ""
         with self.connect() as db:
-            comments = [dict(r) for r in db.execute(f"SELECT c.*,m.caption FROM comments c JOIN media m ON m.id=c.media_id{clause} ORDER BY c.updated_at DESC LIMIT ?", (*params, limit))]
+            comments_total = db.execute(f"SELECT COUNT(*) n FROM comments c JOIN media m ON m.id=c.media_id{clause}", params).fetchone()["n"]
+            comments = [dict(r) for r in db.execute(f"SELECT c.*,m.caption FROM comments c JOIN media m ON m.id=c.media_id{clause} ORDER BY c.updated_at DESC LIMIT ? OFFSET ?", (*params, limit, offset))]
             media = [dict(r) for r in db.execute("SELECT * FROM media ORDER BY discovered_at DESC LIMIT 50")]
             errors = [dict(r) for r in db.execute("SELECT * FROM usage WHERE error IS NOT NULL ORDER BY created_at DESC LIMIT 50")]
             meta_errors = [dict(r) for r in db.execute(
@@ -286,7 +292,7 @@ class Database:
             "created_at": x["created_at"],
         } for x in meta_errors)
         visible_errors.sort(key=lambda x: x.get("created_at") or "", reverse=True)
-        return {"comments": comments, "media": media, "errors": visible_errors[:50], "usage": dict(usage), "instagram_api_requests": api_requests}
+        return {"comments": comments, "comments_total": comments_total, "media": media, "errors": visible_errors[:50], "usage": dict(usage), "instagram_api_requests": api_requests}
 
     def add_correction(self, comment_id, correction):
         with self.connect() as db:
@@ -426,6 +432,161 @@ class Database:
                 "UPDATE webhook_events SET state=?,updated_at=?,error=?,attempts=COALESCE(?,attempts) WHERE comment_id=?",
                 (fields["state"], fields["updated_at"], fields["error"], attempts, str(comment_id)),
             )
+
+    def enqueue_direct_messages(self, events):
+        if not events:
+            return []
+        created = now()
+        inserted = []
+        with self.connect() as db:
+            for item in events:
+                cur = db.execute(
+                "INSERT INTO direct_messages(id,sender_id,recipient_id,text,attachments,event_timestamp,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'received',?,?) ON CONFLICT(id) DO NOTHING",
+                    (str(item["id"]), str(item["sender_id"]), str(item["recipient_id"]),
+                     str(item.get("text") or "")[:10000],
+                     json.dumps(item.get("attachments") or [], ensure_ascii=False)[:10000],
+                     normalize_timestamp(item.get("event_timestamp")), created, created),
+                )
+                if cur.rowcount:
+                    inserted.append(str(item["id"]))
+        return inserted
+
+    def direct_messages(self, limit=25, offset=0, status=None, query="", category=None):
+        where, params = [], []
+        if status:
+            where.append("status=?"); params.append(status)
+        if query:
+            where.append("(text LIKE ? OR reply LIKE ? OR sender_id LIKE ?)")
+            params.extend([f"%{query}%"] * 3)
+        clause = " WHERE " + " AND ".join(where) if where else ""
+        with self.connect() as db:
+            rows = db.execute(
+                f"SELECT id,sender_id,recipient_id,text,attachments,event_timestamp,status,reply,created_at,updated_at FROM direct_messages{clause} ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            )
+            result = []
+            for row in rows:
+                item = dict(row)
+                try:
+                    item["attachments"] = json.loads(item.get("attachments") or "[]")
+                except (TypeError, ValueError):
+                    item["attachments"] = []
+                result.append(item)
+            return result
+
+    def direct_messages_count(self, status=None, query="", category=None):
+        where, params = [], []
+        if status:
+            where.append("status=?"); params.append(status)
+        if query:
+            where.append("(text LIKE ? OR reply LIKE ? OR sender_id LIKE ?)")
+            params.extend([f"%{query}%"] * 3)
+        clause = " WHERE " + " AND ".join(where) if where else ""
+        with self.connect() as db:
+            return db.execute(f"SELECT COUNT(*) n FROM direct_messages{clause}", params).fetchone()["n"]
+
+    def get_direct_message(self, message_id):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM direct_messages WHERE id=?", (str(message_id),)).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            try:
+                item["attachments"] = json.loads(item.get("attachments") or "[]")
+            except (TypeError, ValueError):
+                item["attachments"] = []
+            return item
+
+    def update_direct_message(self, message_id, *, status=None, reply=None):
+        with self.connect() as db:
+            db.execute(
+                "UPDATE direct_messages SET status=COALESCE(?,status),reply=COALESCE(?,reply),updated_at=? WHERE id=?",
+                (status, reply, now(), str(message_id)),
+            )
+
+    def sender_has_replied_dm(self, sender_id):
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT 1 FROM direct_messages WHERE sender_id=? AND status IN ('text_sent','audio_sent','audio_sending','text_sending') LIMIT 1",
+                (str(sender_id),),
+            ).fetchone()
+            return bool(row)
+
+    def get_dm_sender_mode(self, sender_id):
+        with self.connect() as db:
+            row = db.execute("SELECT value FROM settings WHERE key=?", (f"dm_sender_mode:{sender_id}",)).fetchone()
+        if not row:
+            return "auto"
+        try:
+            value = json.loads(row["value"])
+        except (TypeError, ValueError):
+            return "auto"
+        return value if value in {"auto", "draft", "ignore"} else "auto"
+
+    def set_dm_sender_mode(self, sender_id, mode):
+        if mode not in {"auto", "draft", "ignore"}:
+            raise ValueError("Invalid direct message mode")
+        self.save_settings({f"dm_sender_mode:{sender_id}": mode})
+
+    def recover_unprocessed_dms_for_sender(self, sender_id, mode):
+        """Apply a changed per-chat mode to DMs held by the removed classifier."""
+        if mode not in {"auto", "draft", "ignore"}:
+            raise ValueError("Invalid direct message mode")
+        legacy_pending = (
+            "received", "error", "unsupported",
+            "classification_error", "classification_permission_error",
+            "classification_api_error", "classification_profile_unavailable",
+            "ignored_primary",
+        )
+        with self.connect() as db:
+            if mode == "ignore":
+                db.execute(
+                    "UPDATE direct_messages SET status='ignored_by_chat',updated_at=? "
+                    "WHERE sender_id=? AND reply IS NULL AND status IN "
+                    "('received','error','unsupported','classification_error',"
+                    "'classification_permission_error','classification_api_error',"
+                    "'classification_profile_unavailable','ignored_primary')",
+                    (now(), str(sender_id)),
+                )
+                return []
+            placeholders = ",".join("?" for _ in legacy_pending)
+            db.execute(
+                f"UPDATE direct_messages SET status='received',updated_at=? "
+                f"WHERE sender_id=? AND reply IS NULL AND status IN ({placeholders})",
+                (now(), str(sender_id), *legacy_pending),
+            )
+            rows = db.execute(
+                "SELECT id FROM direct_messages WHERE sender_id=? AND reply IS NULL AND status='received'",
+                (str(sender_id),),
+            ).fetchall()
+            return [str(row["id"]) for row in rows]
+
+    def claim_direct_message_text_send(self, message_id):
+        with self.connect() as db:
+            cur = db.execute(
+                "UPDATE direct_messages SET status='text_sending',updated_at=? WHERE id=? AND reply IS NOT NULL AND status='drafted'",
+                (now(), str(message_id)),
+            )
+            return cur.rowcount == 1
+
+    def claim_direct_message_audio_send(self, message_id):
+        """Claim a drafted DM before sending; prevents duplicate audio replies."""
+        with self.connect() as db:
+            cur = db.execute(
+                "UPDATE direct_messages SET status='audio_sending',updated_at=? "
+                "WHERE id=? AND reply IS NOT NULL AND status IN ('text_sent','audio_send_error')",
+                (now(), str(message_id)),
+            )
+            return cur.rowcount == 1
+
+    def claim_direct_message_draft(self, message_id):
+        stale_before = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        with self.connect() as db:
+            cur = db.execute(
+                "UPDATE direct_messages SET status='drafting',updated_at=? WHERE id=? AND reply IS NULL AND (status IN ('received','error','unsupported','classification_error','classification_permission_error','classification_api_error','classification_profile_unavailable','ignored_primary') OR (status='drafting' AND updated_at<?))",
+                (now(), str(message_id), stale_before),
+            )
+            return bool(cur.rowcount)
 
 
 db = Database()
