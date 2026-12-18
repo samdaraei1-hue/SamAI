@@ -497,6 +497,31 @@ class Database:
                 item["attachments"] = []
             return item
 
+    def direct_message_history(self, sender_id, *, exclude_id=None, limit=12):
+        """Return this sender's recent inbound DM records in chronological order."""
+        clauses = ["sender_id=?", "(TRIM(text)<>'' OR attachments<>'[]')"]
+        params = [str(sender_id)]
+        if exclude_id is not None:
+            clauses.append("id<>?")
+            params.append(str(exclude_id))
+        params.append(max(1, min(int(limit), 20)))
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT id,text,attachments,event_timestamp,status,reply,created_at "
+                "FROM direct_messages WHERE " + " AND ".join(clauses) +
+                " ORDER BY COALESCE(event_timestamp,created_at) DESC,created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+        history = []
+        for row in reversed(rows):
+            item = dict(row)
+            try:
+                item["attachments"] = json.loads(item.get("attachments") or "[]")
+            except (TypeError, ValueError):
+                item["attachments"] = []
+            history.append(item)
+        return history
+
     def update_direct_message(self, message_id, *, status=None, reply=None):
         with self.connect() as db:
             db.execute(
