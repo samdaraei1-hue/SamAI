@@ -6,6 +6,7 @@ import hmac
 import io
 import json
 import logging
+import time
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 from datetime import datetime, timezone
@@ -261,27 +262,88 @@ async def receive_instagram_webhook(request: Request, background_tasks: Backgrou
 
 
 def _prepare_dm_in_background(message_id: str):
+    """Debounce rapid bubbles and serialize generation for each sender."""
+    time.sleep(4)
+    trigger = db.get_direct_message(message_id)
+    if not trigger or trigger.get("status") != "received":
+        return
+    sender_id = trigger["sender_id"]
+    with db.direct_message_sender_lock(sender_id, wait_seconds=120, lease_seconds=300) as acquired:
+        if acquired:
+            _prepare_dm_burst_locked(message_id)
+
+
+def _prepare_dm_burst_locked(message_id: str):
+    from think_tank import think_tank
+
+    trigger = db.get_direct_message(message_id)
+    if not trigger or trigger.get("status") != "received":
+        return
+    sender_id = trigger["sender_id"]
+    if db.get_dm_sender_mode(sender_id) == "ignore":
+        db.update_direct_message(message_id, status="ignored_by_chat")
+        return
+
+    pending = db.pending_direct_message_batch(message_id, quiet_seconds=2, window_seconds=30, limit=10)
+    if not pending:
+        return
+    batch = db.claim_direct_message_batch(sender_id, [item["id"] for item in pending])
+    if not batch:
+        return
+    batch_ids = [str(item["id"]) for item in batch]
+    primary = batch[-1]
+    batch_messages = [{
+        "text": item.get("text") or "",
+        "attachments": item.get("attachments") or [],
+    } for item in batch]
+    visible_lines = []
+    audio_parts = []
     try:
-        message = db.get_direct_message(message_id)
-        if not message:
+        for index, item in enumerate(batch_messages, 1):
+            text = (item.get("text") or "").strip()
+            audio_files = [file for file in item["attachments"] if str(file.get("type", "")).lower() == "audio"]
+            other_files = [file for file in item["attachments"] if str(file.get("type", "")).lower() != "audio"]
+            if text:
+                visible_lines.append(f"{index}. {text}")
+            elif audio_files:
+                visible_lines.append(f"{index}. [Audio attachment]")
+            elif other_files:
+                visible_lines.append(f"{index}. [Media attachment]")
+            for audio in audio_files:
+                url = audio.get("url") or ""
+                if not _trusted_instagram_media_url(url):
+                    raise HTTPException(422, "Instagram audio attachment URL is unavailable or not trusted")
+                audio_data, audio_mime = _download_instagram_audio(url)
+                audio_parts.append({"data": audio_data, "mime_type": audio_mime})
+
+        combined_text = "\n".join(visible_lines) or "[Media attachment]"
+        primary["batch_messages"] = batch_messages
+        primary["text"] = combined_text
+        if db.has_newer_pending_direct_messages(sender_id, batch_ids):
+            db.release_direct_message_batch(batch_ids)
             return
-        sender_mode = db.get_dm_sender_mode(message["sender_id"])
-        if sender_mode == "ignore":
-            db.update_direct_message(message_id, status="ignored_by_chat")
+        reply = think_tank.draft_direct_message(primary, audio_data=audio_parts or None)
+        # If another bubble arrived while Gemini was working, release this burst
+        # so the next quiet-window pass can answer everything together.
+        if db.has_newer_pending_direct_messages(sender_id, batch_ids):
+            db.release_direct_message_batch(batch_ids)
             return
-        result = draft_direct_message(message_id)
-        # Re-read the per-chat setting after generation in case the owner
-        # changed it while the draft was being prepared.
-        sender_mode = db.get_dm_sender_mode(message["sender_id"])
-        if sender_mode == "ignore":
-            db.update_direct_message(message_id, status="ignored_by_chat")
-        elif sender_mode == "auto" and result.get("reply") and result.get("status") == "drafted":
-            _send_direct_message_text(message_id)
+        db.save_direct_message_batch(batch_ids, primary["id"], combined_text, reply)
+        if db.get_dm_sender_mode(sender_id) == "ignore":
+            db.update_direct_message(primary["id"], status="ignored_by_chat")
+        elif db.get_dm_sender_mode(sender_id) == "auto":
+            _send_direct_message_text(primary["id"])
     except HTTPException as exc:
-        logging.getLogger("samai.dm").warning("DM draft task did not complete (HTTP %s)", exc.status_code)
-    except (requests.RequestException, ValueError, TypeError) as exc:
-        logging.getLogger("samai.dm").warning("DM processing could not complete (%s)", type(exc).__name__)
-        db.update_direct_message(message_id, status="error")
+        logging.getLogger("samai.dm").warning("DM burst task did not complete (HTTP %s)", exc.status_code)
+        db.release_direct_message_batch(batch_ids)
+        failed_status = "unsupported" if exc.status_code == 422 else "error"
+        for item_id in batch_ids:
+            db.update_direct_message(item_id, status=failed_status)
+    except Exception as exc:
+        logging.getLogger("samai.dm").warning("DM burst processing could not complete (%s)", type(exc).__name__)
+        db.release_direct_message_batch(batch_ids)
+        for item_id in batch_ids:
+            db.update_direct_message(item_id, status="error")
 
 
 def _send_direct_message_text(message_id: str):

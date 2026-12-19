@@ -89,6 +89,7 @@ async function refresh() {
 
 function statusLabel(status) {
   return ({
+    bundled: 'Merged into reply',
     drafted: 'پیش‌نویس', published: 'منتشرشده', skipped: 'ردشده', error: 'خطا', retry: 'تلاش دوباره',
     received: 'دریافت‌شده', drafting: 'در حال آماده‌سازی', unsupported: 'پشتیبانی‌نشده',
     audio_sending: 'در حال ارسال ویس', audio_sent: 'ویس ارسال‌شده', audio_send_error: 'خطای ارسال ویس',

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import ipaddress
+import hashlib
 import os
 import sqlite3
 import threading
@@ -497,6 +498,145 @@ class Database:
                 item["attachments"] = []
             return item
 
+    @contextmanager
+    def direct_message_sender_lock(self, sender_id, *, wait_seconds=120, lease_seconds=300):
+        """Serialize reply generation per sender across concurrent webhook requests."""
+        name = "dm:" + hashlib.sha256(str(sender_id).encode("utf-8")).hexdigest()
+        owner = uuid.uuid4().hex
+        deadline = time.monotonic() + max(0, wait_seconds)
+        acquired = False
+        while True:
+            expires = (datetime.now(timezone.utc) + timedelta(seconds=lease_seconds)).isoformat()
+            with self.connect() as db:
+                db.execute(
+                    "INSERT INTO worker_locks(name,owner,lease_until) VALUES(?,?,?) "
+                    "ON CONFLICT(name) DO UPDATE SET owner=excluded.owner,lease_until=excluded.lease_until "
+                    "WHERE worker_locks.lease_until<?",
+                    (name, owner, expires, now()),
+                )
+                row = db.execute("SELECT owner FROM worker_locks WHERE name=?", (name,)).fetchone()
+                acquired = bool(row and row["owner"] == owner)
+            if acquired or time.monotonic() >= deadline:
+                break
+            time.sleep(0.25)
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                with self.connect() as db:
+                    db.execute("DELETE FROM worker_locks WHERE name=? AND owner=?", (name, owner))
+
+    def pending_direct_message_batch(self, trigger_id, *, quiet_seconds=4, window_seconds=30, limit=10):
+        """Collect a sender's recent inbound burst only after the sender goes quiet."""
+        trigger = self.get_direct_message(trigger_id)
+        if not trigger or trigger.get("status") != "received":
+            return []
+        created = normalize_timestamp(trigger.get("created_at"))
+        if not created:
+            return [trigger]
+        current = datetime.now(timezone.utc)
+        quiet_before = (current - timedelta(seconds=quiet_seconds)).isoformat()
+        window_start = (current - timedelta(seconds=window_seconds)).isoformat()
+        # Old manually retried items should still make progress, but must not
+        # accidentally absorb unrelated messages from a recent conversation.
+        if created < window_start:
+            window_start = created
+            quiet_before = created
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT * FROM direct_messages WHERE sender_id=? AND status='received' "
+                "AND created_at>=? AND created_at<=? "
+                "ORDER BY COALESCE(event_timestamp,created_at),created_at LIMIT ?",
+                (str(trigger["sender_id"]), window_start, quiet_before, max(1, min(int(limit), 20))),
+            ).fetchall()
+        batch = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["attachments"] = json.loads(item.get("attachments") or "[]")
+            except (TypeError, ValueError):
+                item["attachments"] = []
+            batch.append(item)
+        return batch
+
+    def claim_direct_message_batch(self, sender_id, message_ids):
+        """Atomically reserve all currently pending rows in a sender burst."""
+        ids = list(dict.fromkeys(str(item) for item in message_ids))
+        if not ids:
+            return []
+        placeholders = ",".join("?" for _ in ids)
+        with self.connect() as db:
+            updated = db.execute(
+                f"UPDATE direct_messages SET status='drafting',updated_at=? "
+                f"WHERE sender_id=? AND status='received' AND id IN ({placeholders})",
+                (now(), str(sender_id), *ids),
+            )
+            if not updated.rowcount:
+                return []
+            rows = db.execute(
+                f"SELECT * FROM direct_messages WHERE sender_id=? AND status='drafting' "
+                f"AND id IN ({placeholders}) ORDER BY COALESCE(event_timestamp,created_at),created_at",
+                (str(sender_id), *ids),
+            ).fetchall()
+        batch = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["attachments"] = json.loads(item.get("attachments") or "[]")
+            except (TypeError, ValueError):
+                item["attachments"] = []
+            batch.append(item)
+        return batch
+
+    def has_newer_pending_direct_messages(self, sender_id, message_ids):
+        ids = list(dict.fromkeys(str(item) for item in message_ids))
+        if not ids:
+            return False
+        placeholders = ",".join("?" for _ in ids)
+        with self.connect() as db:
+            row = db.execute(
+                f"SELECT MAX(created_at) AS latest FROM direct_messages WHERE id IN ({placeholders})",
+                ids,
+            ).fetchone()
+            latest = row["latest"] if row else None
+            if not latest:
+                return False
+            pending = db.execute(
+                "SELECT 1 FROM direct_messages WHERE sender_id=? AND status='received' AND created_at>? LIMIT 1",
+                (str(sender_id), latest),
+            ).fetchone()
+        return bool(pending)
+
+    def release_direct_message_batch(self, message_ids):
+        ids = list(dict.fromkeys(str(item) for item in message_ids))
+        if not ids:
+            return
+        placeholders = ",".join("?" for _ in ids)
+        with self.connect() as db:
+            db.execute(
+                f"UPDATE direct_messages SET status='received',updated_at=? "
+                f"WHERE status='drafting' AND id IN ({placeholders})",
+                (now(), *ids),
+            )
+
+    def save_direct_message_batch(self, message_ids, reply_id, combined_text, reply):
+        ids = list(dict.fromkeys(str(item) for item in message_ids))
+        if not ids or str(reply_id) not in ids:
+            raise ValueError("Invalid direct-message batch")
+        placeholders = ",".join("?" for _ in ids)
+        stamp = now()
+        with self.connect() as db:
+            db.execute(
+                f"UPDATE direct_messages SET status='bundled',reply=NULL,updated_at=? "
+                f"WHERE status='drafting' AND id IN ({placeholders})",
+                (stamp, *ids),
+            )
+            db.execute(
+                "UPDATE direct_messages SET text=?,status='drafted',reply=?,updated_at=? "
+                "WHERE id=? AND status='bundled'",
+                (combined_text[:10000], reply[:5000], stamp, str(reply_id)),
+            )
+
     def direct_message_history(self, sender_id, *, exclude_id=None, limit=12):
         """Return this sender's recent inbound DM records in chronological order."""
         clauses = ["sender_id=?", "(TRIM(text)<>'' OR attachments<>'[]')"]
@@ -508,7 +648,7 @@ class Database:
         with self.connect() as db:
             rows = db.execute(
                 "SELECT id,text,attachments,event_timestamp,status,reply,created_at "
-                "FROM direct_messages WHERE " + " AND ".join(clauses) +
+                "FROM direct_messages WHERE status<>'bundled' AND " + " AND ".join(clauses) +
                 " ORDER BY COALESCE(event_timestamp,created_at) DESC,created_at DESC LIMIT ?",
                 params,
             ).fetchall()
