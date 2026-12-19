@@ -208,10 +208,17 @@ class ThinkTank:
         current_text = "\n".join(current_lines) or "[No text; inspect attached audio.]"
         language_evidence = "\n".join((item.get("text") or "").strip() for item in messages)
         language = _dm_language(language_evidence, has_audio=bool(audio_data))
+        close_friend_mode = db.get_dm_sender_mode(message.get("sender_id", "")) == "close_friends"
+        chat_style = (
+            "This chat is marked as a close friend by the account owner. Use a much more relaxed, familiar, playful voice than in a general chat. Gentle teasing, inside-joke energy, and light flirtation are welcome when they naturally fit the sender's tone. Do not assume the sender's gender or relationship status, and never force flirtation into a serious, uncomfortable, or business-related exchange. Keep it respectful and non-explicit."
+            if close_friend_mode else
+            "Use a warm, helpful, natural general-assistant tone. Do not flirt or act as if you have a close personal relationship."
+        )
         conversation = json.dumps(history, ensure_ascii=False, separators=(",", ":"))
         prompt = (
             "You are Sam's AI assistant in an ongoing private Instagram chat. Prepare one reply for the whole new-message burst; do not send it. "
             f"Reply in {language}. Keep that language throughout the entire reply. Do not switch to Persian just because the account owner speaks Persian. "
+            + chat_style + " "
             "The newest incoming burst may contain several separate message bubbles. Treat them as one turn, read all of them together, and produce exactly one coherent reply. "
             "Answer each relevant point once, in order. Never send multiple greetings in one reply; if the sender already greeted, do not greet them again in response to a follow-up such as 'how are you?'. "
             "Use the recent conversation to resolve references and remember what the sender has already said. Do not ask again for known information or repeat previous answers. "
@@ -240,6 +247,7 @@ class ThinkTank:
         review_prompt = (
             "Review this as one reply to the newest turn in an ongoing private chat, not as separate replies to each bubble. Do not send it. "
             f"The final reply must stay in {language}; reject any language switch. "
+            + chat_style + " "
             "Ensure it addresses the new-message burst as a whole, answers each relevant point at most once, and contains at most one greeting. "
             "Use history only when relevant, avoid asking for facts already known, and remove unrelated or invented material. "
             "Keep a warm natural assistant voice. Remove formal, generic, robotic, excessively long wording. Let simple messages receive simple replies. "

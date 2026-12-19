@@ -686,16 +686,17 @@ class Database:
             value = json.loads(row["value"])
         except (TypeError, ValueError):
             return "auto"
-        return value if value in {"auto", "draft", "ignore"} else "auto"
+        # Legacy per-chat draft settings now use the default automatic mode.
+        return value if value in {"auto", "close_friends", "ignore"} else "auto"
 
     def set_dm_sender_mode(self, sender_id, mode):
-        if mode not in {"auto", "draft", "ignore"}:
+        if mode not in {"auto", "close_friends", "ignore"}:
             raise ValueError("Invalid direct message mode")
         self.save_settings({f"dm_sender_mode:{sender_id}": mode})
 
     def recover_unprocessed_dms_for_sender(self, sender_id, mode):
         """Apply a changed per-chat mode to DMs held by the removed classifier."""
-        if mode not in {"auto", "draft", "ignore"}:
+        if mode not in {"auto", "close_friends", "ignore"}:
             raise ValueError("Invalid direct message mode")
         legacy_pending = (
             "received", "error", "unsupported",

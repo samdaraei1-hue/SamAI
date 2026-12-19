@@ -331,7 +331,7 @@ def _prepare_dm_burst_locked(message_id: str):
         db.save_direct_message_batch(batch_ids, primary["id"], combined_text, reply)
         if db.get_dm_sender_mode(sender_id) == "ignore":
             db.update_direct_message(primary["id"], status="ignored_by_chat")
-        elif db.get_dm_sender_mode(sender_id) == "auto":
+        elif db.get_dm_sender_mode(sender_id) in {"auto", "close_friends"}:
             _send_direct_message_text(primary["id"])
     except HTTPException as exc:
         logging.getLogger("samai.dm").warning("DM burst task did not complete (HTTP %s)", exc.status_code)
@@ -353,7 +353,7 @@ def _send_direct_message_text(message_id: str):
     message = db.get_direct_message(message_id)
     if not message or not message.get("reply"):
         raise HTTPException(409, "A drafted reply is required before sending text")
-    if db.get_dm_sender_mode(message["sender_id"]) != "auto":
+    if db.get_dm_sender_mode(message["sender_id"]) not in {"auto", "close_friends"}:
         return {"sent": False, "status": "per_chat_mode"}
     if message.get("status") in {"text_sent", "audio_sending", "audio_sent"}:
         return {"sent": True, "already_sent": True}
@@ -433,8 +433,8 @@ async def update_dm_sender_settings(
     except (ValueError, TypeError):
         raise HTTPException(400, "Invalid settings payload") from None
     mode = body.get("mode") if isinstance(body, dict) else None
-    if mode not in {"auto", "draft", "ignore"}:
-        raise HTTPException(400, "Mode must be auto, draft, or ignore")
+    if mode not in {"auto", "close_friends", "ignore"}:
+        raise HTTPException(400, "Mode must be auto, close_friends, or ignore")
     db.set_dm_sender_mode(sender_id, mode)
     message_ids = db.recover_unprocessed_dms_for_sender(sender_id, mode)
     for message_id in message_ids:
@@ -475,7 +475,7 @@ async def send_direct_message_audio(message_id: str, request: Request):
     message = db.get_direct_message(message_id)
     if not message or not message.get("sender_id"):
         raise HTTPException(404, "Direct message not found")
-    if db.get_dm_sender_mode(message["sender_id"]) != "auto":
+    if db.get_dm_sender_mode(message["sender_id"]) not in {"auto", "close_friends"}:
         raise HTTPException(409, "Automatic audio is disabled for this chat")
     if message.get("status") == "audio_sent":
         return {"sent": True, "already_sent": True}
