@@ -593,7 +593,8 @@ class Database:
         with self.connect() as db:
             rows = db.execute(
                 "SELECT id,sender_id,recipient_id,text,attachments,event_timestamp,status,reply,created_at,updated_at "
-                "FROM direct_messages WHERE sender_id=? ORDER BY created_at DESC,id DESC LIMIT ?",
+                "FROM direct_messages WHERE sender_id=? "
+                "ORDER BY COALESCE(event_timestamp,created_at) DESC,created_at DESC,id DESC LIMIT ?",
                 (str(sender_id), limit),
             )
             result = []
