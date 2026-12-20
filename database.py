@@ -604,7 +604,8 @@ class Database:
                 except (TypeError, ValueError):
                     item["attachments"] = []
                 result.append(item)
-            return list(reversed(result))
+            # Latest messages first; this keeps the newest items visible at the top.
+            return result
 
     def get_direct_message(self, message_id):
         with self.connect() as db:

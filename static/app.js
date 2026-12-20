@@ -231,7 +231,8 @@ async function selectDMChat(senderId) {
   head.innerHTML = `<div class="dm-head-identity"><strong>${loadingName}</strong><small>ID: ${esc(senderId)}</small></div><div class="dm-open-hint">&#x6AF;&#x641;&#x62A;&#x200C;&#x648;&#x6AF;&#x648; &#x62F;&#x631; &#x62D;&#x627;&#x644; &#x628;&#x627;&#x632;&#x634;&#x62F;&#x646;...</div>`;
   conversation.innerHTML = '<p class="dm-empty">&#x62F;&#x627;&#x631;&#x645; &#x67E;&#x6CC;&#x627;&#x645;&#x200C;&#x647;&#x627;&#x6CC; &#x686;&#x62A;...</p>';
   try {
-    const data = await req(`/api/direct-chats/${encodeURIComponent(senderId)}?limit=100`);
+    const historyLimit = Number(document.getElementById('dm-history-size').value) || 100;
+    const data = await req(`/api/direct-chats/${encodeURIComponent(senderId)}?limit=${historyLimit}`);
     if (generation !== dmSelectionGeneration) return;
     const profile = data.sender_profile || {};
     const name = profile.name ? esc(profile.name) : (profile.username ? `@${esc(profile.username)}` : loadingName);
@@ -265,7 +266,7 @@ async function selectDMChat(senderId) {
       const action = item.reply ? `<button data-action="copy" data-id="${esc(item.id)}">&#x6A9;&#x67E;&#x6CC; &#x67E;&#x627;&#x633;&#x62E;</button>` : (['error','unsupported','classification_error','classification_permission_error','classification_api_error','classification_profile_unavailable'].includes(item.status) ? `<button data-action="retry" data-id="${esc(item.id)}">&#x62A;&#x644;&#x627;&#x634; &#x62F;&#x648;&#x628;&#x627;&#x631;&#x647;</button>` : '');
       return `<article class="dm-turn"><div class="dm-bubble dm-incoming"><div class="dm-bubble-label">&#x67E;&#x6CC;&#x627;&#x645; &#x62F;&#x631;&#x6CC;&#x627;&#x641;&#x62A;&#x6CC; / ${gregorianDate(item.event_timestamp || item.created_at)}</div><div>${esc(incoming)}</div>${media}</div>${item.reply ? `<div class="dm-bubble dm-outgoing"><div class="dm-bubble-label">&#x67E;&#x627;&#x633;&#x62E; / ${esc(statusLabel(item.status))}</div><div>${esc(item.reply)}</div><div class="dm-actions">${action}<span class="tag ${esc(item.status)}">${esc(statusLabel(item.status))}</span></div></div>` : `<div class="dm-message-status"><span class="tag ${esc(item.status)}">${esc(statusLabel(item.status))}</span>${action}</div>`}</article>`;
     }).join('') || '<p class="dm-empty">&#x647;&#x646;&#x648;&#x632; &#x67E;&#x6CC;&#x627;&#x645;&#x6CC; &#x628;&#x631;&#x627;&#x6CC; &#x646;&#x645;&#x627;&#x6CC;&#x634; &#x646;&#x6CC;&#x633;&#x62A;.</p>';
-    conversation.scrollTop = conversation.scrollHeight;
+    conversation.scrollTop = 0;
   } catch (error) {
     conversation.innerHTML = `<p class="dm-empty">&#x628;&#x627;&#x632;&#x6A9;&#x631;&#x62F;&#x646; &#x686;&#x62A; &#x646;&#x627;&#x645;&#x648;&#x641;&#x642; &#x628;&#x648;&#x62F;: ${esc(error.message)}</p>`;
     note(error.message);
@@ -317,6 +318,15 @@ function initInboxControls() {
   document.getElementById('filter').addEventListener('change', () => { commentPage = 1; loadHistory(); });
   document.getElementById('comments-page-size').addEventListener('change', () => { commentPage = 1; loadHistory(); });
   document.getElementById('dms-page-size').addEventListener('change', () => { dmPage = 1; loadDirectMessages(); });
+  const historySize = document.getElementById('dm-history-size');
+  try {
+    const savedHistorySize = localStorage.getItem('samai-dm-history-size');
+    if (savedHistorySize && [...historySize.options].some(option => option.value === savedHistorySize)) historySize.value = savedHistorySize;
+  } catch { /* use default when browser storage is unavailable */ }
+  historySize.addEventListener('change', () => {
+    try { localStorage.setItem('samai-dm-history-size', historySize.value); } catch { /* keep this page's selection */ }
+    if (activeDMSender) selectDMChat(activeDMSender);
+  });
 }
 
 async function init() {
