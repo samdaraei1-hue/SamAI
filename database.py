@@ -604,8 +604,8 @@ class Database:
                 except (TypeError, ValueError):
                     item["attachments"] = []
                 result.append(item)
-            # Latest messages first; this keeps the newest items visible at the top.
-            return result
+            # Display a chat in conversation order; the UI scrolls to the newest item.
+            return list(reversed(result))
 
     def get_direct_message(self, message_id):
         with self.connect() as db:
