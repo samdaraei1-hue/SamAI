@@ -370,6 +370,10 @@ def _prepare_dm_burst_locked(message_id: str):
     visible_lines = []
     audio_parts = []
     try:
+        # Fetch a display name only when close-friend wording needs automatic
+        # gender detection. The sender profile is cached for one day.
+        if sender_mode == "close_friends" and db.get_dm_sender_gender(sender_id) == "auto":
+            _dm_sender_profile(sender_id)
         for index, item in enumerate(batch_messages, 1):
             text = (item.get("text") or "").strip()
             audio_files = [file for file in item["attachments"] if str(file.get("type", "")).lower() == "audio"]
@@ -486,9 +490,13 @@ def direct_messages(
     pages = max(1, (total + limit - 1) // limit)
     page = min(page, pages)
     messages = db.direct_messages(limit, (page - 1) * limit, status=status, query=q, category=category)
+    settings = db.get_settings()
     for message in messages:
-        message["sender_mode"] = db.get_dm_sender_mode(message["sender_id"])
-        message["sender_gender"] = db.get_dm_sender_gender(message["sender_id"])
+        sender_id = message["sender_id"]
+        mode = settings.get(f"dm_sender_mode:{sender_id}", "auto")
+        gender = settings.get(f"dm_sender_gender:{sender_id}", "auto")
+        message["sender_mode"] = mode if mode in {"auto", "close_friends", "ignore"} else "auto"
+        message["sender_gender"] = gender if gender in {"auto", "male", "female", "neutral"} else "auto"
     return {
         "messages": messages,
         "total": total, "page": page, "pages": pages, "limit": limit,
@@ -506,13 +514,13 @@ def _dm_sender_profile(sender_id: str):
     try:
         response = requests.get(
             f"{config.graph_base}/{sender_id}",
-            params={"fields": "name,username,profile_pic", "access_token": token},
+            params={"fields": "name,username", "access_token": token},
             timeout=(3, 7),
         )
         payload = response.json()
         profile = {}
         if response.ok and isinstance(payload, dict) and not payload.get("error"):
-            profile = {key: payload[key] for key in ("name", "username", "profile_pic") if payload.get(key)}
+            profile = {key: payload[key] for key in ("name", "username") if payload.get(key)}
         db.set_dm_sender_profile(sender_id, {"profile": profile, "checked_at": now_ts})
         return profile
     except (requests.RequestException, ValueError):
@@ -530,20 +538,26 @@ def direct_chats(
     pages = max(1, (total + limit - 1) // limit)
     page = min(page, pages)
     chats = db.direct_message_chats(limit, (page - 1) * limit, query=q)
+    settings = db.get_settings()
     for chat in chats:
-        chat["sender_mode"] = db.get_dm_sender_mode(chat["sender_id"])
-        chat["sender_gender"] = db.get_dm_sender_gender(chat["sender_id"])
-        chat["sender_profile"] = db.get_dm_sender_profile(chat["sender_id"]) or {}
-        chat["sender_profile"] = chat["sender_profile"].get("profile") or {}
+        sender_id = chat["sender_id"]
+        mode = settings.get(f"dm_sender_mode:{sender_id}", "auto")
+        gender = settings.get(f"dm_sender_gender:{sender_id}", "auto")
+        cached_profile = settings.get(f"dm_sender_profile:{sender_id}") or {}
+        chat["sender_mode"] = mode if mode in {"auto", "close_friends", "ignore"} else "auto"
+        chat["sender_gender"] = gender if gender in {"auto", "male", "female", "neutral"} else "auto"
+        chat["sender_profile"] = cached_profile.get("profile") or {}
     return {"chats": chats, "total": total, "page": page, "pages": pages, "limit": limit}
 
 
 @app.get("/api/direct-chats/{sender_id}")
 def direct_chat_history(sender_id: str, background_tasks: BackgroundTasks, limit: int = Query(default=100, ge=1, le=300)):
     messages = db.direct_messages_for_sender(sender_id, limit)
+    mode = db.get_dm_sender_mode(sender_id)
+    gender = db.get_dm_sender_gender(sender_id)
     for message in messages:
-        message["sender_mode"] = db.get_dm_sender_mode(sender_id)
-        message["sender_gender"] = db.get_dm_sender_gender(sender_id)
+        message["sender_mode"] = mode
+        message["sender_gender"] = gender
     cached = db.get_dm_sender_profile(sender_id) or {}
     if not cached or int(cached.get("checked_at", 0) or 0) <= int(time.time()) - 86400:
         background_tasks.add_task(_dm_sender_profile, sender_id)
@@ -562,8 +576,8 @@ async def update_dm_sender_settings(
     gender = body.get("gender") if isinstance(body, dict) else None
     if mode not in {"auto", "close_friends", "ignore"}:
         raise HTTPException(400, "Mode must be auto, close_friends, or ignore")
-    if gender is not None and gender not in {"neutral", "male", "female"}:
-        raise HTTPException(400, "Gender must be neutral, male, or female")
+    if gender is not None and gender not in {"auto", "neutral", "male", "female"}:
+        raise HTTPException(400, "Gender must be auto, neutral, male, or female")
     db.set_dm_sender_mode(sender_id, mode)
     if gender is not None:
         db.set_dm_sender_gender(sender_id, gender)

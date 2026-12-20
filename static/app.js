@@ -215,7 +215,7 @@ function dmDisplayName(chat) {
 }
 
 function dmControls(senderId, mode, gender) {
-  return `<div class="dm-settings"><label>&#x62D;&#x627;&#x644;&#x62A; <select data-action="sender-mode" data-sender="${esc(senderId)}"><option value="auto" ${mode === 'auto' ? 'selected' : ''}>&#x62E;&#x648;&#x62F;&#x6A9;&#x627;&#x631; &#x639;&#x645;&#x648;&#x645;&#x6CC;</option><option value="close_friends" ${mode === 'close_friends' ? 'selected' : ''}>&#x62E;&#x648;&#x62F;&#x6A9;&#x627;&#x631; &#x62F;&#x648;&#x633;&#x62A;&#x627;&#x646; &#x646;&#x632;&#x62F;&#x6CC;&#x6A9;</option><option value="ignore" ${mode === 'ignore' ? 'selected' : ''}>&#x646;&#x627;&#x62F;&#x6CC;&#x62F;&#x647; &#x6AF;&#x631;&#x641;&#x62A;&#x646;</option></select></label><label>&#x62C;&#x646;&#x633; &#x628;&#x631;&#x627;&#x6CC; &#x62E;&#x637;&#x627;&#x628; <select data-action="sender-gender" data-sender="${esc(senderId)}"><option value="neutral" ${gender === 'neutral' ? 'selected' : ''}>&#x62E;&#x646;&#x62B;&#x6CC;</option><option value="male" ${gender === 'male' ? 'selected' : ''}>&#x645;&#x631;&#x62F;</option><option value="female" ${gender === 'female' ? 'selected' : ''}>&#x632;&#x646;</option></select></label></div>`;
+  return `<div class="dm-settings"><label>&#x62D;&#x627;&#x644;&#x62A; <select data-action="sender-mode" data-sender="${esc(senderId)}"><option value="auto" ${mode === 'auto' ? 'selected' : ''}>&#x62E;&#x648;&#x62F;&#x6A9;&#x627;&#x631; &#x639;&#x645;&#x648;&#x645;&#x6CC;</option><option value="close_friends" ${mode === 'close_friends' ? 'selected' : ''}>&#x62E;&#x648;&#x62F;&#x6A9;&#x627;&#x631; &#x62F;&#x648;&#x633;&#x62A;&#x627;&#x646; &#x646;&#x632;&#x62F;&#x6CC;&#x6A9;</option><option value="ignore" ${mode === 'ignore' ? 'selected' : ''}>&#x646;&#x627;&#x62F;&#x6CC;&#x62F;&#x647; &#x6AF;&#x631;&#x641;&#x62A;&#x646;</option></select></label><label>&#x62C;&#x646;&#x633; &#x628;&#x631;&#x627;&#x6CC; &#x62E;&#x637;&#x627;&#x628; <select data-action="sender-gender" data-sender="${esc(senderId)}"><option value="auto" ${gender === 'auto' ? 'selected' : ''}>&#x62A;&#x634;&#x62E;&#x6CC;&#x635; &#x627;&#x632; &#x631;&#x648;&#x6CC; &#x646;&#x627;&#x645;</option><option value="neutral" ${gender === 'neutral' ? 'selected' : ''}>&#x62E;&#x646;&#x62B;&#x6CC;</option><option value="male" ${gender === 'male' ? 'selected' : ''}>&#x645;&#x631;&#x62F;</option><option value="female" ${gender === 'female' ? 'selected' : ''}>&#x632;&#x646;</option></select></label></div>`;
 }
 
 async function selectDMChat(senderId) {
@@ -235,14 +235,14 @@ async function selectDMChat(senderId) {
     if (generation !== dmSelectionGeneration) return;
     const profile = data.sender_profile || {};
     const name = profile.name ? esc(profile.name) : (profile.username ? `@${esc(profile.username)}` : loadingName);
-    head.innerHTML = `<div class="dm-head-identity"><strong>${name}</strong><small>${profile.username ? `@${esc(profile.username)} / ` : ''}ID: ${esc(senderId)}</small></div>${dmControls(senderId, latestChat.sender_mode || 'auto', latestChat.sender_gender || 'neutral')}`;
+    head.innerHTML = `<div class="dm-head-identity"><strong>${name}</strong><small>${profile.username ? `@${esc(profile.username)} / ` : ''}ID: ${esc(senderId)}</small></div>${dmControls(senderId, latestChat.sender_mode || 'auto', latestChat.sender_gender || 'auto')}`;
     if (!head.dataset.bound) {
       head.dataset.bound = '1';
       head.addEventListener('change', event => {
         const control = event.target.closest('select[data-action]');
         if (!control) return;
         const mode = head.querySelector('select[data-action="sender-mode"]')?.value || 'auto';
-        const gender = head.querySelector('select[data-action="sender-gender"]')?.value || 'neutral';
+        const gender = head.querySelector('select[data-action="sender-gender"]')?.value || 'auto';
         updateDMSenderMode(control.dataset.sender, mode, gender, control);
       });
     }
@@ -295,7 +295,7 @@ async function loadDirectMessages() {
       const profile = chat.sender_profile || {};
       const name = dmDisplayName(chat);
       const preview = esc((chat.text || (chat.reply ? 'Reply: ' + chat.reply : '[Audio/media message]')).slice(0, 100));
-      const avatar = profile.profile_pic && String(profile.profile_pic).startsWith('https://') ? `<img src="${esc(profile.profile_pic)}" alt="">` : `<span>${esc((profile.name || profile.username || String(chat.sender_id)).slice(0,1).toUpperCase())}</span>`;
+      const avatar = `<span>${esc((profile.name || profile.username || String(chat.sender_id)).slice(0,1).toUpperCase())}</span>`;
       return `<button type="button" class="dm-chat-row ${activeDMSender === chat.sender_id ? 'active' : ''}" data-sender="${esc(chat.sender_id)}"><span class="dm-avatar">${avatar}</span><span class="dm-chat-summary"><strong>${name}</strong><small>${preview}</small><small class="dm-chat-meta">${gregorianDate(chat.event_timestamp || chat.created_at)} / ${fa(chat.message_count)} &#x67E;&#x6CC;&#x627;&#x645;</small></span><i class="dm-mode-dot ${esc(chat.sender_mode)}" title="${esc(chat.sender_mode)}"></i><span class="dm-open-label">&#x628;&#x627;&#x632; &#x6A9;&#x631;&#x62F;&#x646;</span></button>`;
     }).join('') || '<p class="dm-empty">&#x686;&#x62A;&#x6CC; &#x67E;&#x6CC;&#x62F;&#x627; &#x646;&#x634;&#x62F;.</p>';
     renderPager('dms-pagination', dmPage, pages, total, 'changeDMPage');

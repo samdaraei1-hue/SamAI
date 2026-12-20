@@ -231,8 +231,12 @@ class ThinkTank:
         language = _dm_language(language_evidence, has_audio=bool(audio_data))
         close_friend_mode = db.get_dm_sender_mode(message.get("sender_id", "")) == "close_friends"
         friend_gender = db.get_dm_sender_gender(message.get("sender_id", ""))
+        sender_profile = db.get_dm_sender_profile(message.get("sender_id", "")) or {}
+        sender_profile = sender_profile.get("profile") or {}
+        sender_name = (sender_profile.get("name") or "").strip()
         if close_friend_mode:
             gender_style = {
+                "auto": "The owner chose automatic gender wording. Use the display name only when it has a clear and reliable gender association in its cultural context; otherwise stay gender-neutral. A name is a clue, not proof. Never guess from sender ID, username, writing style, or profile photo.",
                 "male": "The owner marked this close friend as male. In Persian, use a masculine-friendly register; 'رفیق' or 'داداش' may fit occasionally, but never call him feminine terms such as 'قشنگم'.",
                 "female": "The owner marked this close friend as female. In Persian, a feminine-friendly register is okay; affectionate terms such as 'قشنگم' are allowed only when the conversation naturally supports them, never as an automatic filler.",
                 "neutral": "The friend's gender is unspecified. Keep Persian forms gender-neutral and avoid gendered endearments or assumptions.",
@@ -246,7 +250,8 @@ class ThinkTank:
         conversation = json.dumps(history, ensure_ascii=False, separators=(",", ":"))
         prompt = (
             "You are Sam's AI assistant in an ongoing private Instagram chat. Prepare one reply for the whole new-message burst; do not send it. "
-            f"Reply in {language}. Keep that language throughout the entire reply. Do not switch to Persian just because the account owner speaks Persian. "
+            + (f"The sender's Instagram display name is {json.dumps(sender_name, ensure_ascii=False)}. " if sender_name else "The sender's display name is unavailable. ")
+            + f"Reply in {language}. Keep that language throughout the entire reply. Do not switch to Persian just because the account owner speaks Persian. "
             + chat_style + " "
             "The newest incoming burst may contain several separate message bubbles. Treat them as one turn, read all of them together, and produce exactly one coherent reply. "
             "Answer each relevant point once, in order. Never send multiple greetings in one reply; if the sender already greeted, do not greet them again in response to a follow-up such as 'how are you?'. "

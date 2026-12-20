@@ -818,15 +818,15 @@ class Database:
         with self.connect() as db:
             row = db.execute("SELECT value FROM settings WHERE key=?", (f"dm_sender_gender:{sender_id}",)).fetchone()
         if not row:
-            return "neutral"
+            return "auto"
         try:
             value = json.loads(row["value"])
         except (TypeError, ValueError):
-            return "neutral"
-        return value if value in {"neutral", "male", "female"} else "neutral"
+            return "auto"
+        return value if value in {"auto", "neutral", "male", "female"} else "auto"
 
     def set_dm_sender_gender(self, sender_id, gender):
-        if gender not in {"neutral", "male", "female"}:
+        if gender not in {"auto", "neutral", "male", "female"}:
             raise ValueError("Invalid direct message friend gender")
         self.save_settings({f"dm_sender_gender:{sender_id}": gender})
 
