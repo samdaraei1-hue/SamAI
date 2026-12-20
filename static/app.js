@@ -183,11 +183,11 @@ async function copyDMReply(id) {
   } catch (error) { note(error.message); }
 }
 
-async function updateDMSenderMode(senderId, mode, control) {
+async function updateDMSenderMode(senderId, mode, gender, control) {
   control.disabled = true;
   try {
     await req(`/api/direct-messages/senders/${encodeURIComponent(senderId)}/settings`, {
-      method: 'PUT', body: JSON.stringify({ mode }),
+      method: 'PUT', body: JSON.stringify({ mode, gender }),
     });
     note('تنظیم چت ذخیره شد؛ پیام‌های معطل‌مانده طبق همین تنظیم پردازش می‌شوند');
   } catch (error) {
@@ -221,8 +221,13 @@ async function loadDirectMessages() {
     if (!list.dataset.bound) {
       list.dataset.bound = '1';
       list.addEventListener('change', event => {
-        const control = event.target.closest('select[data-action="sender-mode"]');
-        if (control) updateDMSenderMode(control.dataset.sender, control.value, control);
+        const modeControl = event.target.closest('select[data-action="sender-mode"]');
+        const genderControl = event.target.closest('select[data-action="sender-gender"]');
+        const row = event.target.closest('article');
+        const mode = modeControl ? modeControl.value : row?.querySelector('select[data-action="sender-mode"]')?.value;
+        const gender = genderControl ? genderControl.value : row?.querySelector('select[data-action="sender-gender"]')?.value;
+        const control = modeControl || genderControl;
+        if (control) updateDMSenderMode(control.dataset.sender, mode, gender, control);
       });
       list.addEventListener('click', event => {
         const button = event.target.closest('button[data-action]');
@@ -238,7 +243,7 @@ async function loadDirectMessages() {
       const button = item.reply
         ? `<button data-action="copy" data-id="${esc(item.id)}">کپی پاسخ</button>`
         : (['error', 'unsupported', 'classification_error', 'classification_permission_error', 'classification_api_error', 'classification_profile_unavailable', 'ignored_primary'].includes(item.status)) ? `<button data-action="retry" data-id="${esc(item.id)}">تلاش دوباره برای آماده‌سازی پاسخ</button>` : '';
-      return `<article class="comment"><div><small>دایرکت ورودی · ${gregorianDate(item.event_timestamp || item.created_at)}</small><div class="comment-text">${esc(item.text || '[پیام صوتی/رسانه‌ای]')}</div>${media}${item.reply ? `<div class="reply"><b>پاسخ پیشنهادی:</b><br>${esc(item.reply)}</div>` : ''}${button}<div class="meta"><label>Mode: <select data-action="sender-mode" data-sender="${esc(item.sender_id)}" aria-label="Chat reply mode"><option value="auto" ${item.sender_mode === "auto" ? "selected" : ""}>&#x62E;&#x648;&#x62F;&#x6A9;&#x627;&#x631; &#x639;&#x645;&#x648;&#x645;&#x6CC;</option><option value="close_friends" ${item.sender_mode === "close_friends" ? "selected" : ""}>&#x62E;&#x648;&#x62F;&#x6A9;&#x627;&#x631; &#x62F;&#x648;&#x633;&#x62A;&#x627;&#x646; &#x646;&#x632;&#x62F;&#x6CC;&#x6A9;</option><option value="ignore" ${item.sender_mode === "ignore" ? "selected" : ""}>&#x646;&#x627;&#x62F;&#x6CC;&#x62F;&#x647; &#x6AF;&#x631;&#x641;&#x62A;&#x646;</option></select></label><span>فرستنده: ${esc(item.sender_id)}</span></div></div><span class="tag ${esc(item.status)}">${esc(statusLabel(item.status))}</span></article>`;
+      return `<article class="comment"><div><small>دایرکت ورودی · ${gregorianDate(item.event_timestamp || item.created_at)}</small><div class="comment-text">${esc(item.text || '[پیام صوتی/رسانه‌ای]')}</div>${media}${item.reply ? `<div class="reply"><b>پاسخ پیشنهادی:</b><br>${esc(item.reply)}</div>` : ''}${button}<div class="meta"><label>Mode: <select data-action="sender-mode" data-sender="${esc(item.sender_id)}" aria-label="Chat reply mode"><option value="auto" ${item.sender_mode === "auto" ? "selected" : ""}>&#x62E;&#x648;&#x62F;&#x6A9;&#x627;&#x631; &#x639;&#x645;&#x648;&#x645;&#x6CC;</option><option value="close_friends" ${item.sender_mode === "close_friends" ? "selected" : ""}>&#x62E;&#x648;&#x62F;&#x6A9;&#x627;&#x631; &#x62F;&#x648;&#x633;&#x62A;&#x627;&#x646; &#x646;&#x632;&#x62F;&#x6CC;&#x6A9;</option><option value="ignore" ${item.sender_mode === "ignore" ? "selected" : ""}>&#x646;&#x627;&#x62F;&#x6CC;&#x62F;&#x647; &#x6AF;&#x631;&#x641;&#x62A;&#x646;</option></select></label><label>Friend gender: <select data-action="sender-gender" data-sender="${esc(item.sender_id)}" aria-label="Friend gender"><option value="neutral" ${item.sender_gender === "neutral" ? "selected" : ""}>&#x62E;&#x646;&#x62B;&#x6CC;</option><option value="male" ${item.sender_gender === "male" ? "selected" : ""}>&#x645;&#x631;&#x62F;</option><option value="female" ${item.sender_gender === "female" ? "selected" : ""}>&#x632;&#x646;</option></select></label><span>فرستنده: ${esc(item.sender_id)}</span></div></div><span class="tag ${esc(item.status)}">${esc(statusLabel(item.status))}</span></article>`;
     }).join('') || '<p>موردی با این جست‌وجو و فیلتر پیدا نشد.</p>';
     renderPager('dms-pagination', dmPage, pages, total, 'changeDMPage');
   } catch (error) { note(error.message); }

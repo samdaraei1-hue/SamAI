@@ -6,6 +6,7 @@ import hmac
 import io
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -170,10 +171,17 @@ def parse_instagram_message_events(payload: dict, expected_user_id: str):
         if expected_user_id and owner_id != expected_user_id:
             continue
         for event in entry.get("messaging", []):
+            if event.get("reaction") or event.get("message_reaction"):
+                continue
             message = event.get("message") or {}
+            if message.get("reaction") or message.get("is_deleted"):
+                continue
             sender = str((event.get("sender") or {}).get("id") or "")
             recipient = str((event.get("recipient") or {}).get("id") or owner_id)
             if not message.get("mid") or not sender or message.get("is_echo") or sender == expected_user_id:
+                continue
+            text = str(message.get("text") or "")[:10000]
+            if _reaction_only(text):
                 continue
             attachments = []
             for item in message.get("attachments", []) or []:
@@ -183,6 +191,15 @@ def parse_instagram_message_events(payload: dict, expected_user_id: str):
                     "url": str(payload_data.get("url") or "")[:2000],
                     "mime_type": str(payload_data.get("mime_type") or "")[:100],
                 })
+            reply_to_story = (message.get("reply_to") or {}).get("story")
+            if reply_to_story:
+                if not text:
+                    continue
+                attachments.append({
+                    "type": "story_context",
+                    "url": str(reply_to_story.get("url") or "")[:2000],
+                    "mime_type": "",
+                })
             event_time = event.get("timestamp")
             timestamp = None
             if isinstance(event_time, (int, float)):
@@ -190,10 +207,52 @@ def parse_instagram_message_events(payload: dict, expected_user_id: str):
                 timestamp = datetime.fromtimestamp(event_time / 1000, timezone.utc).isoformat()
             events.append({
                 "id": str(message["mid"]), "sender_id": sender, "recipient_id": recipient,
-                "text": str(message.get("text") or "")[:10000],
+                "text": text,
                 "attachments": attachments, "event_timestamp": timestamp,
             })
     return events
+
+
+def _reaction_only(text):
+    if not text or not text.strip():
+        return False
+    without_emoji = re.sub(
+        r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0E\uFE0F\u200D\u20E3\U000E0020-\U000E007F\s]",
+        "", text,
+    )
+    return not without_emoji
+
+
+def _dm_opt_out_requested(text):
+    value = (text or "").lower().strip()
+    if not value:
+        return False
+    persian = bool(re.search(r"(?:هوش\s*مصنوعی|ربات|چت\s*بات|\bai\b)", value))
+    persian_request = bool(re.search(
+        r"(?:جواب\s*نده|پاسخ\s*نده|با\s*خودت\s*(?:حرف|صحبت)\s*(?:بزنم|کنم)|"
+        r"خودت\s*(?:جواب|پاسخ)\s*بده|نمی\s*خوام.*(?:ربات|هوش|ai)|"
+        r"دیگه.*(?:ربات|هوش|ai).*(?:جواب|پاسخ)|با\s*خودم\s*صحبت)", value,
+    ))
+    if persian and persian_request:
+        return True
+    plain = re.sub(r"[^a-z0-9äöüß]+", " ", value)
+    if re.search(r"\b(?:stop|don't|do not|no longer|without|not)\b.{0,45}\b(?:ai|bot|assistant)\b", plain):
+        return True
+    if re.search(r"\b(?:ai|bot|assistant)\b.{0,45}\b(?:stop|don't|do not|no longer|without|not)\b", plain):
+        return True
+    if re.search(r"\b(?:i want|i would like|let me)\b.{0,50}\b(?:talk|speak)\b.{0,30}\b(?:human|person|you yourself|you directly)\b", plain):
+        return True
+    if re.search(r"\b(?:keine?|ohne)\b.{0,30}\b(?:ki|künstliche intelligenz|ai|bot)\b", plain):
+        return True
+    if re.search(r"\b(?:ich möchte|ich will)\b.{0,40}\b(?:mit dir selbst|ohne ki|ohne ai)\b.{0,30}\b(?:reden|sprechen)\b", plain):
+        return True
+    tokens = set(plain.split())
+    has_ai = bool(tokens & {"ai", "bot", "robot"})
+    finglish_request = bool(re.search(
+        r"(?:javab\s*nade|pasokh\s*nade|nemikham|dige\s*(?:javab|pasokh)|"
+        r"ba\s*khodet\s*(?:harf|sohbat)|khodet\s*(?:javab|pasokh)\s*bede)", plain,
+    ))
+    return has_ai and finglish_request
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -280,12 +339,18 @@ def _prepare_dm_burst_locked(message_id: str):
     if not trigger or trigger.get("status") != "received":
         return
     sender_id = trigger["sender_id"]
-    if db.get_dm_sender_mode(sender_id) == "ignore":
-        db.update_direct_message(message_id, status="ignored_by_chat")
-        return
-
     pending = db.pending_direct_message_batch(message_id, quiet_seconds=2, window_seconds=30, limit=10)
     if not pending:
+        return
+    pending_ids = [str(item["id"]) for item in pending]
+    sender_mode = db.get_dm_sender_mode(sender_id)
+    if sender_mode == "ignore":
+        db.ignore_direct_message_batch(sender_id, pending_ids)
+        return
+    if any(_dm_opt_out_requested(item.get("text") or "") for item in pending):
+        db.set_dm_sender_mode(sender_id, "ignore")
+        db.ignore_direct_message_batch(sender_id, pending_ids)
+        logging.getLogger("samai.dm").info("AI auto-replies disabled by an explicit request in this chat")
         return
     batch = db.claim_direct_message_batch(sender_id, [item["id"] for item in pending])
     if not batch:
@@ -415,9 +480,9 @@ def direct_messages(
     pages = max(1, (total + limit - 1) // limit)
     page = min(page, pages)
     messages = db.direct_messages(limit, (page - 1) * limit, status=status, query=q, category=category)
-    settings = db.get_settings()
     for message in messages:
-        message["sender_mode"] = settings.get(f"dm_sender_mode:{message['sender_id']}", "auto")
+        message["sender_mode"] = db.get_dm_sender_mode(message["sender_id"])
+        message["sender_gender"] = db.get_dm_sender_gender(message["sender_id"])
     return {
         "messages": messages,
         "total": total, "page": page, "pages": pages, "limit": limit,
@@ -433,13 +498,18 @@ async def update_dm_sender_settings(
     except (ValueError, TypeError):
         raise HTTPException(400, "Invalid settings payload") from None
     mode = body.get("mode") if isinstance(body, dict) else None
+    gender = body.get("gender") if isinstance(body, dict) else None
     if mode not in {"auto", "close_friends", "ignore"}:
         raise HTTPException(400, "Mode must be auto, close_friends, or ignore")
+    if gender is not None and gender not in {"neutral", "male", "female"}:
+        raise HTTPException(400, "Gender must be neutral, male, or female")
     db.set_dm_sender_mode(sender_id, mode)
+    if gender is not None:
+        db.set_dm_sender_gender(sender_id, gender)
     message_ids = db.recover_unprocessed_dms_for_sender(sender_id, mode)
     for message_id in message_ids:
         background_tasks.add_task(_prepare_dm_in_background, message_id)
-    return {"sender_id": sender_id, "mode": mode, "queued": len(message_ids)}
+    return {"sender_id": sender_id, "mode": mode, "gender": db.get_dm_sender_gender(sender_id), "queued": len(message_ids)}
 
 
 @app.post("/api/direct-messages/{message_id}/retry")

@@ -694,6 +694,34 @@ class Database:
             raise ValueError("Invalid direct message mode")
         self.save_settings({f"dm_sender_mode:{sender_id}": mode})
 
+    def get_dm_sender_gender(self, sender_id):
+        with self.connect() as db:
+            row = db.execute("SELECT value FROM settings WHERE key=?", (f"dm_sender_gender:{sender_id}",)).fetchone()
+        if not row:
+            return "neutral"
+        try:
+            value = json.loads(row["value"])
+        except (TypeError, ValueError):
+            return "neutral"
+        return value if value in {"neutral", "male", "female"} else "neutral"
+
+    def set_dm_sender_gender(self, sender_id, gender):
+        if gender not in {"neutral", "male", "female"}:
+            raise ValueError("Invalid direct message friend gender")
+        self.save_settings({f"dm_sender_gender:{sender_id}": gender})
+
+    def ignore_direct_message_batch(self, sender_id, message_ids):
+        ids = list(dict.fromkeys(str(item) for item in message_ids))
+        if not ids:
+            return
+        placeholders = ",".join("?" for _ in ids)
+        with self.connect() as db:
+            db.execute(
+                f"UPDATE direct_messages SET status='ignored_by_chat',updated_at=? "
+                f"WHERE sender_id=? AND status IN ('received','drafting') AND id IN ({placeholders})",
+                (now(), str(sender_id), *ids),
+            )
+
     def recover_unprocessed_dms_for_sender(self, sender_id, mode):
         """Apply a changed per-chat mode to DMs held by the removed classifier."""
         if mode not in {"auto", "close_friends", "ignore"}:
