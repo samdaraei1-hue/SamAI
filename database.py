@@ -163,7 +163,7 @@ class Database:
             db.execute("PRAGMA foreign_keys=ON")
             schema = """
             CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY, caption TEXT NOT NULL DEFAULT '', media_type TEXT, timestamp TEXT, discovered_at TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS comments(id TEXT PRIMARY KEY, media_id TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', reply TEXT, published_reply_id TEXT, decision TEXT, quality_flags TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, error TEXT, attempts INTEGER NOT NULL DEFAULT 0, parent_comment_id TEXT, thread_context TEXT NOT NULL DEFAULT '', FOREIGN KEY(media_id) REFERENCES media(id));
+            CREATE TABLE IF NOT EXISTS comments(id TEXT PRIMARY KEY, media_id TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', reply TEXT, published_reply_id TEXT, decision TEXT, quality_flags TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, error TEXT, attempts INTEGER NOT NULL DEFAULT 0, parent_comment_id TEXT, thread_context TEXT NOT NULL DEFAULT '', commenter_id TEXT, commenter_username TEXT, FOREIGN KEY(media_id) REFERENCES media(id));
             CREATE INDEX IF NOT EXISTS comments_status_idx ON comments(status, updated_at);
             CREATE TABLE IF NOT EXISTS usage(id {identity}, stage TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 1, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, error TEXT);
             CREATE TABLE IF NOT EXISTS corrections(id {identity}, comment_id TEXT NOT NULL, correction TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -184,6 +184,11 @@ class Database:
                 db.execute("ALTER TABLE comments ADD COLUMN parent_comment_id TEXT")
             if "thread_context" not in columns:
                 db.execute("ALTER TABLE comments ADD COLUMN thread_context TEXT NOT NULL DEFAULT ''")
+            if "commenter_id" not in columns:
+                db.execute("ALTER TABLE comments ADD COLUMN commenter_id TEXT")
+            if "commenter_username" not in columns:
+                db.execute("ALTER TABLE comments ADD COLUMN commenter_username TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS comments_commenter_id_idx ON comments(commenter_id, source_timestamp DESC)")
             dm_columns = {r["name"] for r in db.execute("PRAGMA table_info(direct_messages)")}
             if "inbox_category" not in dm_columns:
                 db.execute("ALTER TABLE direct_messages ADD COLUMN inbox_category TEXT")
@@ -197,7 +202,7 @@ class Database:
             db.execute("INSERT INTO media VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET caption=excluded.caption,media_type=excluded.media_type,timestamp=excluded.timestamp", (str(item["id"]), item.get("caption") or "", item.get("media_type"), item.get("timestamp"), now()))
 
     def save_comment(self, item, media_id):
-        # Usernames and profile identifiers are intentionally not persisted.
+        # Persist only the Instagram-scoped author id and username needed to group the inbox.
         self.save_comments([item], media_id)
 
     def save_comments(self, items, media_id):
@@ -208,8 +213,8 @@ class Database:
         created = now()
         with self.connect() as db:
             db.executemany(
-                "INSERT INTO comments(id,media_id,text,status,created_at,updated_at,source_timestamp,parent_comment_id,thread_context) VALUES(?,?,?,'pending',?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source_timestamp=COALESCE(excluded.source_timestamp,comments.source_timestamp),parent_comment_id=COALESCE(excluded.parent_comment_id,comments.parent_comment_id),thread_context=CASE WHEN excluded.thread_context<>'' THEN excluded.thread_context ELSE comments.thread_context END,status=CASE WHEN comments.status='skipped' AND comments.quality_flags LIKE '%%nested_comment%%' AND excluded.parent_comment_id IS NOT NULL THEN 'pending' ELSE comments.status END,decision=CASE WHEN comments.status='skipped' AND comments.quality_flags LIKE '%%nested_comment%%' AND excluded.parent_comment_id IS NOT NULL THEN NULL ELSE comments.decision END,quality_flags=CASE WHEN comments.status='skipped' AND comments.quality_flags LIKE '%%nested_comment%%' AND excluded.parent_comment_id IS NOT NULL THEN '[]' ELSE comments.quality_flags END,reply=CASE WHEN comments.status='skipped' AND comments.quality_flags LIKE '%%nested_comment%%' AND excluded.parent_comment_id IS NOT NULL THEN NULL ELSE comments.reply END,error=CASE WHEN comments.status='skipped' AND comments.quality_flags LIKE '%%nested_comment%%' AND excluded.parent_comment_id IS NOT NULL THEN NULL ELSE comments.error END,updated_at=CASE WHEN comments.status='skipped' AND comments.quality_flags LIKE '%%nested_comment%%' AND excluded.parent_comment_id IS NOT NULL THEN excluded.updated_at ELSE comments.updated_at END",
-                [(str(item["id"]), str(media_id), item.get("text") or "", created, created, normalize_timestamp(item.get("timestamp")), str(item.get("parent_id")) if item.get("parent_id") else None, (item.get("thread_context") or "")[:4000]) for item in items],
+                "INSERT INTO comments(id,media_id,text,status,created_at,updated_at,source_timestamp,parent_comment_id,thread_context,commenter_id,commenter_username) VALUES(?,?,?,'pending',?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source_timestamp=COALESCE(excluded.source_timestamp,comments.source_timestamp),parent_comment_id=COALESCE(excluded.parent_comment_id,comments.parent_comment_id),thread_context=CASE WHEN excluded.thread_context<>'' THEN excluded.thread_context ELSE comments.thread_context END,commenter_id=COALESCE(excluded.commenter_id,comments.commenter_id),commenter_username=COALESCE(excluded.commenter_username,comments.commenter_username),status=CASE WHEN comments.status='skipped' AND comments.quality_flags LIKE '%%nested_comment%%' AND excluded.parent_comment_id IS NOT NULL THEN 'pending' ELSE comments.status END,decision=CASE WHEN comments.status='skipped' AND comments.quality_flags LIKE '%%nested_comment%%' AND excluded.parent_comment_id IS NOT NULL THEN NULL ELSE comments.decision END,quality_flags=CASE WHEN comments.status='skipped' AND comments.quality_flags LIKE '%%nested_comment%%' AND excluded.parent_comment_id IS NOT NULL THEN '[]' ELSE comments.quality_flags END,reply=CASE WHEN comments.status='skipped' AND comments.quality_flags LIKE '%%nested_comment%%' AND excluded.parent_comment_id IS NOT NULL THEN NULL ELSE comments.reply END,error=CASE WHEN comments.status='skipped' AND comments.quality_flags LIKE '%%nested_comment%%' AND excluded.parent_comment_id IS NOT NULL THEN NULL ELSE comments.error END,updated_at=CASE WHEN comments.status='skipped' AND comments.quality_flags LIKE '%%nested_comment%%' AND excluded.parent_comment_id IS NOT NULL THEN excluded.updated_at ELSE comments.updated_at END",
+                [(str(item["id"]), str(media_id), item.get("text") or "", created, created, normalize_timestamp(item.get("timestamp")), str(item.get("parent_id")) if item.get("parent_id") else None, (item.get("thread_context") or "")[:4000], str((item.get("from") or {}).get("id") or item.get("user_id") or "") or None, str(item.get("username") or (item.get("from") or {}).get("username") or "") or None) for item in items],
             )
 
     def get_comment(self, comment_id):
@@ -294,6 +299,60 @@ class Database:
         } for x in meta_errors)
         visible_errors.sort(key=lambda x: x.get("created_at") or "", reverse=True)
         return {"comments": comments, "comments_total": comments_total, "media": media, "errors": visible_errors[:50], "usage": dict(usage), "instagram_api_requests": api_requests}
+
+    def comment_senders(self, status=None, query="", limit=25, offset=0):
+        from config import config
+        params = [config.comment_cutoff_utc]
+        where = ["c.source_timestamp>=?"]
+        if status:
+            where.append("c.status=?")
+            params.append(status)
+        if query:
+            where.append("(c.text LIKE ? OR c.reply LIKE ? OR m.caption LIKE ? OR c.commenter_username LIKE ?)")
+            params.extend([f"%{query}%"] * 4)
+        partition = "COALESCE(NULLIF(c.commenter_id,''),'legacy:'||c.id)"
+        with self.connect() as db:
+            rows = db.execute(
+                "WITH ranked AS (SELECT c.id,c.media_id,c.text,c.status,c.reply,c.created_at,c.updated_at,"
+                "c.source_timestamp,c.commenter_id,c.commenter_username,m.caption,"
+                f"{partition} AS sender_key,COUNT(*) OVER(PARTITION BY {partition}) AS message_count,"
+                f"ROW_NUMBER() OVER(PARTITION BY {partition} ORDER BY c.updated_at DESC,c.id DESC) AS rn "
+                f"FROM comments c JOIN media m ON m.id=c.media_id WHERE {' AND '.join(where)}) "
+                "SELECT * FROM ranked WHERE rn=1 ORDER BY updated_at DESC,sender_key LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            )
+            return [dict(row) for row in rows]
+
+    def comment_sender_count(self, status=None, query=""):
+        from config import config
+        params = [config.comment_cutoff_utc]
+        where = ["c.source_timestamp>=?"]
+        if status:
+            where.append("c.status=?")
+            params.append(status)
+        if query:
+            where.append("(c.text LIKE ? OR c.reply LIKE ? OR m.caption LIKE ? OR c.commenter_username LIKE ?)")
+            params.extend([f"%{query}%"] * 4)
+        with self.connect() as db:
+            row = db.execute(
+                f"SELECT COUNT(*) AS n FROM (SELECT COALESCE(NULLIF(c.commenter_id,''),'legacy:'||c.id) AS sender_key FROM comments c JOIN media m ON m.id=c.media_id WHERE {' AND '.join(where)} GROUP BY sender_key)",
+                tuple(params),
+            ).fetchone()
+            return int(row["n"] if row else 0)
+
+    def comments_for_sender(self, sender_key, limit=100):
+        from config import config
+        if str(sender_key).startswith("legacy:"):
+            where, params = "c.id=?", (str(sender_key)[7:],)
+        else:
+            where, params = "c.commenter_id=?", (str(sender_key),)
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT c.*,m.caption FROM comments c JOIN media m ON m.id=c.media_id "
+                f"WHERE {where} AND c.source_timestamp>=? ORDER BY c.source_timestamp DESC,c.created_at DESC LIMIT ?",
+                (*params, config.comment_cutoff_utc, limit),
+            )
+            return [dict(row) for row in rows]
 
     def add_correction(self, comment_id, correction):
         with self.connect() as db:
@@ -485,6 +544,67 @@ class Database:
         clause = " WHERE " + " AND ".join(where) if where else ""
         with self.connect() as db:
             return db.execute(f"SELECT COUNT(*) n FROM direct_messages{clause}", params).fetchone()["n"]
+
+    def direct_message_chats(self, limit=25, offset=0, query=""):
+        """Return one newest message per sender, with a matching-message count."""
+        params = []
+        sender_filter = ""
+        if query:
+            sender_filter = "WHERE EXISTS (SELECT 1 FROM direct_messages match_dm " \
+                "WHERE match_dm.sender_id=d.sender_id AND " \
+                "(match_dm.text LIKE ? OR match_dm.reply LIKE ? OR match_dm.sender_id LIKE ?))"
+            params.extend([f"%{query}%"] * 3)
+        with self.connect() as db:
+            rows = db.execute(
+                "WITH ranked AS (SELECT d.id,d.sender_id,d.recipient_id,d.text,d.attachments,"
+                "d.event_timestamp,d.status,d.reply,d.created_at,d.updated_at,"
+                "COUNT(*) OVER (PARTITION BY d.sender_id) AS message_count,"
+                "ROW_NUMBER() OVER (PARTITION BY d.sender_id ORDER BY d.created_at DESC,d.id DESC) AS rn "
+                f"FROM direct_messages d {sender_filter}) "
+                "SELECT * FROM ranked WHERE rn=1 ORDER BY created_at DESC,sender_id LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            )
+            result = []
+            for row in rows:
+                item = dict(row)
+                try:
+                    item["attachments"] = json.loads(item.get("attachments") or "[]")
+                except (TypeError, ValueError):
+                    item["attachments"] = []
+                result.append(item)
+            return result
+
+    def direct_message_chat_count(self, query=""):
+        params = []
+        sender_filter = ""
+        if query:
+            sender_filter = "WHERE EXISTS (SELECT 1 FROM direct_messages match_dm " \
+                "WHERE match_dm.sender_id=d.sender_id AND " \
+                "(match_dm.text LIKE ? OR match_dm.reply LIKE ? OR match_dm.sender_id LIKE ?))"
+            params.extend([f"%{query}%"] * 3)
+        with self.connect() as db:
+            row = db.execute(
+                f"SELECT COUNT(*) AS n FROM (SELECT d.sender_id FROM direct_messages d {sender_filter} GROUP BY d.sender_id)",
+                tuple(params),
+            ).fetchone()
+            return int(row["n"] if row else 0)
+
+    def direct_messages_for_sender(self, sender_id, limit=100):
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT id,sender_id,recipient_id,text,attachments,event_timestamp,status,reply,created_at,updated_at "
+                "FROM direct_messages WHERE sender_id=? ORDER BY created_at DESC,id DESC LIMIT ?",
+                (str(sender_id), limit),
+            )
+            result = []
+            for row in rows:
+                item = dict(row)
+                try:
+                    item["attachments"] = json.loads(item.get("attachments") or "[]")
+                except (TypeError, ValueError):
+                    item["attachments"] = []
+                result.append(item)
+            return list(reversed(result))
 
     def get_direct_message(self, message_id):
         with self.connect() as db:
@@ -709,6 +829,20 @@ class Database:
         if gender not in {"neutral", "male", "female"}:
             raise ValueError("Invalid direct message friend gender")
         self.save_settings({f"dm_sender_gender:{sender_id}": gender})
+
+    def get_dm_sender_profile(self, sender_id):
+        with self.connect() as db:
+            row = db.execute("SELECT value FROM settings WHERE key=?", (f"dm_sender_profile:{sender_id}",)).fetchone()
+        if not row:
+            return None
+        try:
+            value = json.loads(row["value"])
+        except (TypeError, ValueError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    def set_dm_sender_profile(self, sender_id, profile):
+        self.save_settings({f"dm_sender_profile:{sender_id}": profile})
 
     def ignore_direct_message_batch(self, sender_id, message_ids):
         ids = list(dict.fromkeys(str(item) for item in message_ids))

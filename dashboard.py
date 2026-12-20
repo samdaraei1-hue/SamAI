@@ -490,6 +490,58 @@ def direct_messages(
     }
 
 
+def _dm_sender_profile(sender_id: str):
+    cached = db.get_dm_sender_profile(sender_id)
+    now_ts = int(time.time())
+    if cached and int(cached.get("checked_at", 0) or 0) > now_ts - 86400:
+        return cached.get("profile") or {}
+    token = config.facebook_page_access_token
+    if not token:
+        return (cached or {}).get("profile") or {}
+    try:
+        response = requests.get(
+            f"{config.graph_base}/{sender_id}",
+            params={"fields": "name,username,profile_pic", "access_token": token},
+            timeout=(3, 7),
+        )
+        payload = response.json()
+        profile = {}
+        if response.ok and isinstance(payload, dict) and not payload.get("error"):
+            profile = {key: payload[key] for key in ("name", "username", "profile_pic") if payload.get(key)}
+        db.set_dm_sender_profile(sender_id, {"profile": profile, "checked_at": now_ts})
+        return profile
+    except (requests.RequestException, ValueError):
+        db.set_dm_sender_profile(sender_id, {"profile": (cached or {}).get("profile") or {}, "checked_at": now_ts})
+        return (cached or {}).get("profile") or {}
+
+
+@app.get("/api/direct-chats")
+def direct_chats(
+    limit: int = Query(default=30, ge=1, le=100),
+    page: int = Query(default=1, ge=1),
+    q: str = Query(default="", max_length=200),
+):
+    total = db.direct_message_chat_count(query=q)
+    pages = max(1, (total + limit - 1) // limit)
+    page = min(page, pages)
+    chats = db.direct_message_chats(limit, (page - 1) * limit, query=q)
+    for chat in chats:
+        chat["sender_mode"] = db.get_dm_sender_mode(chat["sender_id"])
+        chat["sender_gender"] = db.get_dm_sender_gender(chat["sender_id"])
+        chat["sender_profile"] = db.get_dm_sender_profile(chat["sender_id"]) or {}
+        chat["sender_profile"] = chat["sender_profile"].get("profile") or {}
+    return {"chats": chats, "total": total, "page": page, "pages": pages, "limit": limit}
+
+
+@app.get("/api/direct-chats/{sender_id}")
+def direct_chat_history(sender_id: str, limit: int = Query(default=100, ge=1, le=300)):
+    messages = db.direct_messages_for_sender(sender_id, limit)
+    for message in messages:
+        message["sender_mode"] = db.get_dm_sender_mode(sender_id)
+        message["sender_gender"] = db.get_dm_sender_gender(sender_id)
+    return {"sender_id": sender_id, "sender_profile": _dm_sender_profile(sender_id), "messages": messages}
+
+
 @app.put("/api/direct-messages/senders/{sender_id}/settings")
 async def update_dm_sender_settings(
     sender_id: str, request: Request, background_tasks: BackgroundTasks
@@ -703,6 +755,25 @@ def history(
     return result | {
         "page": page, "pages": pages, "limit": limit,
     }
+
+
+@app.get("/api/comment-senders")
+def comment_senders(
+    status: str | None = Query(default=None, max_length=40),
+    q: str = Query(default="", max_length=200),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=25, ge=1, le=100),
+):
+    total = db.comment_sender_count(status=status, query=q)
+    pages = max(1, (total + limit - 1) // limit)
+    page = min(page, pages)
+    return {"senders": db.comment_senders(status, q, limit, (page - 1) * limit),
+            "total": total, "page": page, "pages": pages, "limit": limit}
+
+
+@app.get("/api/comment-senders/{sender_id}")
+def comment_sender_history(sender_id: str, limit: int = Query(default=100, ge=1, le=300)):
+    return {"sender_id": sender_id, "comments": db.comments_for_sender(sender_id, limit)}
 
 
 @app.post("/api/worker/start")
