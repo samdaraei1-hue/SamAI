@@ -261,6 +261,11 @@ def home():
     return (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
 
 
+@app.get("/comments", response_class=HTMLResponse)
+def comments_page():
+    return (ROOT / "templates" / "comments.html").read_text(encoding="utf-8")
+
+
 @app.get("/privacy", response_class=HTMLResponse)
 def privacy_policy():
     return (ROOT / "templates" / "privacy.html").read_text(encoding="utf-8")
@@ -534,12 +539,15 @@ def direct_chats(
 
 
 @app.get("/api/direct-chats/{sender_id}")
-def direct_chat_history(sender_id: str, limit: int = Query(default=100, ge=1, le=300)):
+def direct_chat_history(sender_id: str, background_tasks: BackgroundTasks, limit: int = Query(default=100, ge=1, le=300)):
     messages = db.direct_messages_for_sender(sender_id, limit)
     for message in messages:
         message["sender_mode"] = db.get_dm_sender_mode(sender_id)
         message["sender_gender"] = db.get_dm_sender_gender(sender_id)
-    return {"sender_id": sender_id, "sender_profile": _dm_sender_profile(sender_id), "messages": messages}
+    cached = db.get_dm_sender_profile(sender_id) or {}
+    if not cached or int(cached.get("checked_at", 0) or 0) <= int(time.time()) - 86400:
+        background_tasks.add_task(_dm_sender_profile, sender_id)
+    return {"sender_id": sender_id, "sender_profile": cached.get("profile") or {}, "messages": messages}
 
 
 @app.put("/api/direct-messages/senders/{sender_id}/settings")

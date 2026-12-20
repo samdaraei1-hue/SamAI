@@ -45,8 +45,8 @@ let commentPage = 1;
 let dmPage = 1;
 let searchTimer;
 let dmItemsById = new Map();
-let activeCommentSender = null;
 let activeDMSender = null;
+let dmSelectionGeneration = 0;
 
 function switchInbox(section) {
   const showDMs = section === 'dms';
@@ -59,7 +59,8 @@ function switchInbox(section) {
 }
 
 async function refreshInbox() {
-  await Promise.all([loadHistory(), loadDirectMessages(false)]);
+  await Promise.all([loadHistory(), loadDirectMessages()]);
+  if (activeDMSender) await selectDMChat(activeDMSender);
 }
 
 async function refresh() {
@@ -109,56 +110,21 @@ function renderPager(elementId, page, pages, total, handler) {
   document.getElementById(elementId).innerHTML = `<span>${fa(start)} تا ${fa(end)} از ${fa(total)}</span><div><button ${page <= 1 ? 'disabled' : ''} onclick="${handler}(${page - 1})">قبلی</button><span>صفحهٔ ${fa(page)} از ${fa(pages)}</span><button ${page >= pages ? 'disabled' : ''} onclick="${handler}(${page + 1})">بعدی</button></div>`;
 }
 
-let commentSenders = [];
-async function openCommentSender(senderId) {
-  activeCommentSender = senderId;
-  try {
-    const data = await req(`/api/comment-senders/${encodeURIComponent(senderId)}?limit=100`);
-    const thread = document.getElementById('comment-thread');
-    const group = commentSenders.find(item => item.sender_key === senderId) || {};
-    const label = group.commenter_username ? `@${esc(group.commenter_username)}` : `&#x646;&#x648;&#x6CC;&#x633;&#x646;&#x62F;&#x647; ${esc(senderId)}`;
-    thread.innerHTML = `<header class="comment-thread-head"><div><strong>${label}</strong><small>${fa(group.message_count || (data.comments || []).length)} &#x6A9;&#x627;&#x645;&#x646;&#x62A;</small></div></header>` + (data.comments || []).map(item => `<article class="comment thread-comment"><div><small>&#x6A9;&#x627;&#x645;&#x646;&#x62A; ? ${gregorianDate(item.source_timestamp || item.updated_at)}</small><div class="comment-text">${esc(item.text)}</div>${item.reply ? `<div class="reply"><b>${item.status === 'drafted' ? '&#x67E;&#x627;&#x633;&#x62E; &#x67E;&#x6CC;&#x634;&#x646;&#x647;&#x627;&#x62F;&#x6CC;' : '&#x67E;&#x627;&#x633;&#x62E; &#x645;&#x648;&#x62C;&#x648;&#x62F;'}:</b> ${esc(item.reply)}</div>` : `<div class="reply">&#x67E;&#x627;&#x633;&#x62E;&#x6CC; &#x633;&#x627;&#x62E;&#x62A;&#x647; &#x646;&#x634;&#x62F;&#x647; ? ${esc(statusLabel(item.status))}</div>`}<div class="meta"><span>&#x631;&#x633;&#x627;&#x646;&#x647;: ${esc(item.caption || item.media_id)}</span>${item.decision ? `<span>${esc(item.decision)}</span>` : ''}</div>${item.reply ? `<button onclick="correctReply('${esc(item.id)}')">&#x627;&#x635;&#x644;&#x627;&#x62D; &#x628;&#x631;&#x627;&#x6CC; &#x646;&#x645;&#x648;&#x646;&#x647;&#x200C;&#x647;&#x627;&#x6CC; &#x622;&#x6CC;&#x646;&#x62F;&#x647;</button>` : ''}</div><span class="tag ${esc(item.status)}">${esc(statusLabel(item.status))}</span></article>`).join('') || '<p class="dm-empty">&#x6A9;&#x627;&#x645;&#x646;&#x62A;&#x6CC; &#x628;&#x631;&#x627;&#x6CC; &#x646;&#x645;&#x627;&#x6CC;&#x634; &#x646;&#x6CC;&#x633;&#x62A;.</p>';
-  } catch (error) { note(error.message); }
-}
-
 async function loadHistory() {
   try {
     const query = document.getElementById('search').value.trim();
     const status = document.getElementById('filter').value;
     const limit = Number(document.getElementById('comments-page-size').value);
-    const [data, grouped] = await Promise.all([
-      req(`/api/history?q=${encodeURIComponent(query)}&status=${encodeURIComponent(status)}&page=1&limit=1`),
-      req(`/api/comment-senders?q=${encodeURIComponent(query)}&status=${encodeURIComponent(status)}&page=${commentPage}&limit=${limit}`),
-    ]);
-    const total = grouped.total || 0;
+    const data = await req(`/api/history?q=${encodeURIComponent(query)}&status=${encodeURIComponent(status)}&page=${commentPage}&limit=${limit}`);
+    const total = data.comments_total || 0;
     const pages = Math.max(1, Math.ceil(total / limit));
     if (commentPage > pages) { commentPage = pages; return loadHistory(); }
-    commentSenders = grouped.senders || [];
-    document.getElementById('comment-count').textContent = fa(data.comments_total || 0);
+    document.getElementById('comment-count').textContent = fa(total);
     document.getElementById('media-count').textContent = fa(data.media.length);
-    const list = document.getElementById('comment-sender-list');
-    if (!list.dataset.bound) {
-      list.dataset.bound = '1';
-      list.addEventListener('click', event => {
-        const row = event.target.closest('[data-sender]');
-        if (!row) return;
-        activeCommentSender = row.dataset.sender;
-        list.querySelectorAll('[data-sender]').forEach(item => item.classList.toggle('active', item === row));
-        openCommentSender(row.dataset.sender);
-      });
-    }
-    list.innerHTML = commentSenders.map(item => {
-      const sender = item.sender_key;
-      const name = item.commenter_username ? `@${esc(item.commenter_username)}` : `&#x646;&#x648;&#x6CC;&#x633;&#x646;&#x62F;&#x647; ${esc(sender)}`;
-      return `<button type="button" class="dm-chat-row ${activeCommentSender === sender ? 'active' : ''}" data-sender="${esc(sender)}"><span class="dm-avatar">${esc((item.commenter_username || sender).slice(0,1).toUpperCase())}</span><span class="dm-chat-summary"><strong>${name}</strong><small>${esc(item.text || '')}</small><small class="dm-chat-meta">${gregorianDate(item.source_timestamp || item.updated_at)} ? ${fa(item.message_count)} &#x6A9;&#x627;&#x645;&#x646;&#x62A;</small></span><i class="dm-mode-dot"></i></button>`;
-    }).join('') || '<p class="dm-empty">&#x646;&#x648;&#x6CC;&#x633;&#x646;&#x62F;&#x647;&#x200C;&#x627;&#x6CC; &#x6A9;&#x627;&#x645;&#x646;&#x62A; &#x67E;&#x6CC;&#x62F;&#x627; &#x646;&#x634;&#x62F;.</p>';
+    document.getElementById('comments').innerHTML = (data.comments || []).map(item => `<article class="comment"><div><small>&#x6A9;&#x627;&#x645;&#x646;&#x62A; ? ${gregorianDate(item.source_timestamp || item.updated_at)}</small><div class="comment-text">${esc(item.text)}</div>${item.reply ? `<div class="reply"><b>${item.status === 'drafted' ? '&#x67E;&#x627;&#x633;&#x62E; &#x67E;&#x6CC;&#x634;&#x646;&#x647;&#x627;&#x62F;&#x6CC;' : '&#x67E;&#x627;&#x633;&#x62E; &#x645;&#x648;&#x62C;&#x648;&#x62F; &#x62F;&#x631; &#x627;&#x6CC;&#x646;&#x633;&#x62A;&#x627;&#x6AF;&#x631;&#x627;&#x645;'}:</b> ${esc(item.reply)}</div>` : `<div class="reply">&#x647;&#x646;&#x648;&#x632; &#x67E;&#x627;&#x633;&#x62E;&#x6CC; &#x633;&#x627;&#x62E;&#x62A;&#x647; &#x646;&#x634;&#x62F;&#x647; ? ${esc(statusLabel(item.status))}</div>`}<div class="meta"><span>&#x631;&#x633;&#x627;&#x646;&#x647;: ${esc(item.caption || item.media_id)}</span>${item.decision ? `<span>${esc(item.decision)}</span>` : ''}</div>${item.reply ? `<button onclick="correctReply('${esc(item.id)}')">&#x627;&#x635;&#x644;&#x627;&#x62D; &#x628;&#x631;&#x627;&#x6CC; &#x646;&#x645;&#x648;&#x646;&#x647;&#x200C;&#x647;&#x627;&#x6CC; &#x622;&#x6CC;&#x646;&#x62F;&#x647;</button>` : ''}</div><span class="tag ${esc(item.status)}">${esc(statusLabel(item.status))}</span></article>`).join('') || '<p class="dm-empty">&#x6A9;&#x627;&#x645;&#x646;&#x62A;&#x6CC; &#x628;&#x627; &#x627;&#x6CC;&#x646; &#x62C;&#x633;&#x62A;&#x200C;&#x648;&#x62C;&#x648; &#x67E;&#x6CC;&#x62F;&#x627; &#x646;&#x634;&#x62F;.</p>';
     renderPager('comments-pagination', commentPage, pages, total, 'changeCommentPage');
-    document.getElementById('media-list').innerHTML = data.media.map(item => `<article class="comment"><div><div class="comment-text">${esc(item.caption || '???????? ????????')}</div><div class="meta"><span>${esc(item.media_type || '??????????')}</span><span>${gregorianDate(item.timestamp)}</span><span>${esc(item.id)}</span></div></div></article>`).join('') || '<p>????????????????? ?????? ???????? ??????.</p>';
-    document.getElementById('errors').innerHTML = data.errors.map(item => `<article class="comment"><div class="comment-text">${esc(item.stage)} ?? ${esc(item.error)}</div><div class="meta">${gregorianDate(item.created_at)}</div></article>`).join('') || '<p>???????? ?????????????????????? ???????? ??????????.</p>';
-    if (activeCommentSender && !commentSenders.some(item => item.sender_key === activeCommentSender)) activeCommentSender = null;
-    if (!activeCommentSender && commentSenders.length) activeCommentSender = commentSenders[0].sender_key;
-    if (activeCommentSender) await openCommentSender(activeCommentSender);
-    else document.getElementById('comment-thread').innerHTML = '<p class="dm-empty">&#x6CC;&#x6A9; &#x646;&#x648;&#x6CC;&#x633;&#x646;&#x62F;&#x647; &#x631;&#x627; &#x627;&#x646;&#x62A;&#x62E;&#x627;&#x628; &#x6A9;&#x646;&#x6CC;&#x62F;.</p>';
+    document.getElementById('media-list').innerHTML = data.media.map(item => `<article class="comment"><div><div class="comment-text">${esc(item.caption || '&#x628;&#x62F;&#x648;&#x646; &#x6A9;&#x67E;&#x634;&#x646;')}</div><div class="meta"><span>${esc(item.media_type || '&#x631;&#x633;&#x627;&#x646;&#x647;')}</span><span>${gregorianDate(item.timestamp)}</span><span>${esc(item.id)}</span></div></div></article>`).join('') || '<p>&#x631;&#x633;&#x627;&#x646;&#x647;&#x200C;&#x627;&#x6CC; &#x62B;&#x628;&#x62A; &#x646;&#x634;&#x62F;&#x647; &#x627;&#x633;&#x62A;.</p>';
+    document.getElementById('errors').innerHTML = data.errors.map(item => `<article class="comment"><div class="comment-text">${esc(item.stage)} / ${esc(item.error)}</div><div class="meta">${gregorianDate(item.created_at)}</div></article>`).join('') || '<p>&#x62E;&#x637;&#x627;&#x6CC; &#x62B;&#x628;&#x62A;&#x200C;&#x634;&#x62F;&#x647;&#x200C;&#x627;&#x6CC; &#x648;&#x62C;&#x648;&#x62F; &#x646;&#x62F;&#x627;&#x631;&#x62F;.</p>';
   } catch (error) { note(error.message); }
 }
 
@@ -253,14 +219,22 @@ function dmControls(senderId, mode, gender) {
 }
 
 async function selectDMChat(senderId) {
+  const generation = ++dmSelectionGeneration;
   activeDMSender = senderId;
-  await loadDirectMessages();
+  const list = document.getElementById('dm-chat-list');
+  list.querySelectorAll('[data-sender]').forEach(row => row.classList.toggle('active', row.dataset.sender === senderId));
+  const head = document.getElementById('dm-chat-head');
+  const conversation = document.getElementById('dm-conversation');
+  if (window.matchMedia('(max-width: 680px)').matches) document.querySelector('.dm-chat-panel').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  const latestChat = dmChats.find(chat => chat.sender_id === senderId) || {};
+  const loadingName = dmDisplayName(latestChat.sender_id ? latestChat : {sender_id: senderId});
+  head.innerHTML = `<div class="dm-head-identity"><strong>${loadingName}</strong><small>ID: ${esc(senderId)}</small></div><div class="dm-open-hint">&#x6AF;&#x641;&#x62A;&#x200C;&#x648;&#x6AF;&#x648; &#x62F;&#x631; &#x62D;&#x627;&#x644; &#x628;&#x627;&#x632;&#x634;&#x62F;&#x646;...</div>`;
+  conversation.innerHTML = '<p class="dm-empty">&#x62F;&#x627;&#x631;&#x645; &#x67E;&#x6CC;&#x627;&#x645;&#x200C;&#x647;&#x627;&#x6CC; &#x686;&#x62A;...</p>';
   try {
     const data = await req(`/api/direct-chats/${encodeURIComponent(senderId)}?limit=100`);
+    if (generation !== dmSelectionGeneration) return;
     const profile = data.sender_profile || {};
-    const name = profile.name ? esc(profile.name) : (profile.username ? `@${esc(profile.username)}` : `&#x641;&#x631;&#x633;&#x62A;&#x646;&#x62F;&#x647; ${esc(senderId)}`);
-    const latestChat = dmChats.find(chat => chat.sender_id === senderId) || {};
-    const head = document.getElementById('dm-chat-head');
+    const name = profile.name ? esc(profile.name) : (profile.username ? `@${esc(profile.username)}` : loadingName);
     head.innerHTML = `<div class="dm-head-identity"><strong>${name}</strong><small>${profile.username ? `@${esc(profile.username)} / ` : ''}ID: ${esc(senderId)}</small></div>${dmControls(senderId, latestChat.sender_mode || 'auto', latestChat.sender_gender || 'neutral')}`;
     if (!head.dataset.bound) {
       head.dataset.bound = '1';
@@ -272,7 +246,6 @@ async function selectDMChat(senderId) {
         updateDMSenderMode(control.dataset.sender, mode, gender, control);
       });
     }
-    const conversation = document.getElementById('dm-conversation');
     if (!conversation.dataset.bound) {
       conversation.dataset.bound = '1';
       conversation.addEventListener('click', event => {
@@ -287,13 +260,16 @@ async function selectDMChat(senderId) {
     conversation.innerHTML = items.map(item => {
       let attachments = [];
       try { attachments = Array.isArray(item.attachments) ? item.attachments : JSON.parse(item.attachments || '[]'); } catch { /* malformed attachment metadata */ }
-      const media = attachments.filter(file => file.url && String(file.url).startsWith('https://')).map(file => `<a class="dm-attachment" href="${esc(file.url)}" target="_blank" rel="noopener">&#x67E;&#x6CC;&#x648;&#x633;&#x62A; ${esc(file.type || '&#x631;&#x633;&#x627;&#x646;&#x647;')} ? &#x628;&#x627;&#x632;&#x6A9;&#x631;&#x62F;&#x646;</a>`).join('');
+      const media = attachments.filter(file => file.url && String(file.url).startsWith('https://')).map(file => `<a class="dm-attachment" href="${esc(file.url)}" target="_blank" rel="noopener">&#x67E;&#x6CC;&#x648;&#x633;&#x62A; ${esc(file.type || '&#x631;&#x633;&#x627;&#x646;&#x647;')} / &#x628;&#x627;&#x632;&#x6A9;&#x631;&#x62F;&#x646;</a>`).join('');
       const incoming = item.text || '[&#x67E;&#x6CC;&#x627;&#x645; &#x635;&#x648;&#x62A;&#x6CC;/&#x631;&#x633;&#x627;&#x646;&#x647;&#x200C;&#x627;&#x6CC;]';
       const action = item.reply ? `<button data-action="copy" data-id="${esc(item.id)}">&#x6A9;&#x67E;&#x6CC; &#x67E;&#x627;&#x633;&#x62E;</button>` : (['error','unsupported','classification_error','classification_permission_error','classification_api_error','classification_profile_unavailable'].includes(item.status) ? `<button data-action="retry" data-id="${esc(item.id)}">&#x62A;&#x644;&#x627;&#x634; &#x62F;&#x648;&#x628;&#x627;&#x631;&#x647;</button>` : '');
       return `<article class="dm-turn"><div class="dm-bubble dm-incoming"><div class="dm-bubble-label">&#x67E;&#x6CC;&#x627;&#x645; &#x62F;&#x631;&#x6CC;&#x627;&#x641;&#x62A;&#x6CC; / ${gregorianDate(item.event_timestamp || item.created_at)}</div><div>${esc(incoming)}</div>${media}</div>${item.reply ? `<div class="dm-bubble dm-outgoing"><div class="dm-bubble-label">&#x67E;&#x627;&#x633;&#x62E; / ${esc(statusLabel(item.status))}</div><div>${esc(item.reply)}</div><div class="dm-actions">${action}<span class="tag ${esc(item.status)}">${esc(statusLabel(item.status))}</span></div></div>` : `<div class="dm-message-status"><span class="tag ${esc(item.status)}">${esc(statusLabel(item.status))}</span>${action}</div>`}</article>`;
     }).join('') || '<p class="dm-empty">&#x647;&#x646;&#x648;&#x632; &#x67E;&#x6CC;&#x627;&#x645;&#x6CC; &#x628;&#x631;&#x627;&#x6CC; &#x646;&#x645;&#x627;&#x6CC;&#x634; &#x646;&#x6CC;&#x633;&#x62A;.</p>';
     conversation.scrollTop = conversation.scrollHeight;
-  } catch (error) { note(error.message); }
+  } catch (error) {
+    conversation.innerHTML = `<p class="dm-empty">&#x628;&#x627;&#x632;&#x6A9;&#x631;&#x62F;&#x646; &#x686;&#x62A; &#x646;&#x627;&#x645;&#x648;&#x641;&#x642; &#x628;&#x648;&#x62F;: ${esc(error.message)}</p>`;
+    note(error.message);
+  }
 }
 
 let dmChats = [];
@@ -320,7 +296,7 @@ async function loadDirectMessages() {
       const name = dmDisplayName(chat);
       const preview = esc((chat.text || (chat.reply ? 'Reply: ' + chat.reply : '[Audio/media message]')).slice(0, 100));
       const avatar = profile.profile_pic && String(profile.profile_pic).startsWith('https://') ? `<img src="${esc(profile.profile_pic)}" alt="">` : `<span>${esc((profile.name || profile.username || String(chat.sender_id)).slice(0,1).toUpperCase())}</span>`;
-      return `<button type="button" class="dm-chat-row ${activeDMSender === chat.sender_id ? 'active' : ''}" data-sender="${esc(chat.sender_id)}"><span class="dm-avatar">${avatar}</span><span class="dm-chat-summary"><strong>${name}</strong><small>${preview}</small><small class="dm-chat-meta">${gregorianDate(chat.event_timestamp || chat.created_at)} ? ${fa(chat.message_count)} &#x67E;&#x6CC;&#x627;&#x645;</small></span><i class="dm-mode-dot ${esc(chat.sender_mode)}" title="${esc(chat.sender_mode)}"></i></button>`;
+      return `<button type="button" class="dm-chat-row ${activeDMSender === chat.sender_id ? 'active' : ''}" data-sender="${esc(chat.sender_id)}"><span class="dm-avatar">${avatar}</span><span class="dm-chat-summary"><strong>${name}</strong><small>${preview}</small><small class="dm-chat-meta">${gregorianDate(chat.event_timestamp || chat.created_at)} / ${fa(chat.message_count)} &#x67E;&#x6CC;&#x627;&#x645;</small></span><i class="dm-mode-dot ${esc(chat.sender_mode)}" title="${esc(chat.sender_mode)}"></i><span class="dm-open-label">&#x628;&#x627;&#x632; &#x6A9;&#x631;&#x62F;&#x646;</span></button>`;
     }).join('') || '<p class="dm-empty">&#x686;&#x62A;&#x6CC; &#x67E;&#x6CC;&#x62F;&#x627; &#x646;&#x634;&#x62F;.</p>';
     renderPager('dms-pagination', dmPage, pages, total, 'changeDMPage');
     if (activeDMSender && !dmChats.some(chat => chat.sender_id === activeDMSender)) {
@@ -346,7 +322,7 @@ function initInboxControls() {
 async function init() {
   initInboxControls(); switchInbox('comments');
   await refresh(); await loadHistory(); await loadDirectMessages();
-  setInterval(() => { loadDirectMessages(); if (activeDMSender) selectDMChat(activeDMSender); }, 15000);
+  setInterval(() => loadDirectMessages(), 15000);
   try {
     const prompts = await req('/api/prompts');
     document.getElementById('personality').value = prompts.personality;
