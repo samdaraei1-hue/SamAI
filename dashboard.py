@@ -236,9 +236,10 @@ def _dm_opt_out_requested(text):
     if persian and persian_request:
         return True
     plain = re.sub(r"[^a-z0-9äöüß]+", " ", value)
-    if re.search(r"\b(?:stop|don't|do not|no longer|without|not)\b.{0,45}\b(?:ai|bot|assistant)\b", plain):
+    plain = plain.replace("don't", "do not")
+    if re.search(r"\b(?:stop|do not|no longer|no|without|not)\b.{0,45}\b(?:ai|bot|assistant)\b", plain):
         return True
-    if re.search(r"\b(?:ai|bot|assistant)\b.{0,45}\b(?:stop|don't|do not|no longer|without|not)\b", plain):
+    if re.search(r"\b(?:ai|bot|assistant)\b.{0,45}\b(?:stop|do not|no longer|no|without|not)\b", plain):
         return True
     if re.search(r"\b(?:i want|i would like|let me)\b.{0,50}\b(?:talk|speak)\b.{0,30}\b(?:human|person|you yourself|you directly)\b", plain):
         return True
@@ -250,7 +251,7 @@ def _dm_opt_out_requested(text):
     has_ai = bool(tokens & {"ai", "bot", "robot"})
     finglish_request = bool(re.search(
         r"(?:javab\s*nade|pasokh\s*nade|nemikham|dige\s*(?:javab|pasokh)|"
-        r"ba\s*khodet\s*(?:harf|sohbat)|khodet\s*(?:javab|pasokh)\s*bede)", plain,
+        r"ba\s*khodet.*(?:harf|sohbat).*bezanam|khodet\s*(?:javab|pasokh)\s*bede)", plain,
     ))
     return has_ai and finglish_request
 

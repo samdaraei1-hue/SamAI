@@ -279,6 +279,7 @@ class ThinkTank:
             f"The final reply must stay in {language}; reject any language switch. "
             + chat_style + " "
             "Ensure it addresses the new-message burst as a whole, answers each relevant point at most once, and contains at most one greeting. "
+            "If the sender replied to an Instagram story, answer that actual reaction or comment and remove generic offers such as 'how can I help?'. "
             "Use history only when relevant, avoid asking for facts already known, and remove unrelated or invented material. "
             "Keep a warm natural assistant voice. Remove formal, generic, robotic, excessively long wording. Let simple messages receive simple replies. "
             "If clarification is genuinely needed, ask one concise question. Remove unsupported claims, promises, privacy violations, and unnecessary agreement. "
