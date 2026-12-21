@@ -759,13 +759,17 @@ class Database:
                 (combined_text[:10000], reply[:5000], stamp, str(reply_id)),
             )
 
-    def direct_message_history(self, sender_id, *, exclude_id=None, limit=12):
+    def direct_message_history(self, sender_id, *, exclude_id=None, exclude_ids=None, limit=12):
         """Return this sender's recent inbound DM records in chronological order."""
         clauses = ["sender_id=?", "(TRIM(text)<>'' OR attachments<>'[]')"]
         params = [str(sender_id)]
         if exclude_id is not None:
             clauses.append("id<>?")
             params.append(str(exclude_id))
+        excluded = list(dict.fromkeys(str(item) for item in (exclude_ids or []) if item is not None))
+        if excluded:
+            clauses.append(f"id NOT IN ({','.join('?' for _ in excluded)})")
+            params.extend(excluded)
         params.append(max(1, min(int(limit), 20)))
         with self.connect() as db:
             rows = db.execute(

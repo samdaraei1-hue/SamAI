@@ -363,6 +363,7 @@ def _prepare_dm_burst_locked(message_id: str):
         return
     batch_ids = [str(item["id"]) for item in batch]
     primary = batch[-1]
+    primary["batch_message_ids"] = batch_ids
     batch_messages = [{
         "text": item.get("text") or "",
         "attachments": item.get("attachments") or [],
