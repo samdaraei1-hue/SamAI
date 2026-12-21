@@ -79,8 +79,13 @@ def main():
             ).rowcount
         print(f"Requeued {count} comments with invalid model output for safe retry.")
         return
-    if operation not in {"scheduled", "catchup", "reconcile"}:
+    if operation not in {"scheduled", "test-one", "catchup", "reconcile"}:
         raise RuntimeError("Unsupported worker operation")
+    if operation == "test-one":
+        # Exercise the normal live reply path while limiting publication to one
+        # comment for an operator-requested end-to-end test.
+        config.max_replies_cycle = 1
+        config.max_worker_items_per_cycle = 1
     if config.global_pause or config.emergency_stop or settings.get("meta_circuit_open"):
         print("Operator pause or Meta circuit is active; queue left untouched.")
         return
@@ -88,7 +93,7 @@ def main():
     # The routine schedule consumes only webhook-enqueued work. Full media
     # discovery is reserved for one-off backlog recovery and manual repair.
     discover = operation in {"catchup", "reconcile"}
-    reconcile_reels = operation == "scheduled"
+    reconcile_reels = operation in {"scheduled", "test-one"}
     result = worker.cycle(discover=discover, reconcile_reels=reconcile_reels)
     mode = "full reconciliation" if discover else "webhook queue + recent Reels" if reconcile_reels else "webhook queue"
     print(f"Cycle complete ({mode}): discovered {result['found']} media; processed {result['processed']} comments.")

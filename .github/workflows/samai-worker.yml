@@ -5,13 +5,14 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Apply migration, install schedule, retry AI failures, process queue, or reconcile media
+        description: Apply migration, install schedule, retry AI failures, process queue, or run one comment test
         required: true
         type: choice
         options:
           - apply-migration
           - install-scheduler
           - scheduled
+          - test-one
           - catchup
           - reconcile
           - retry-value-errors
