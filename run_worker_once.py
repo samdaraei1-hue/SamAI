@@ -67,6 +67,15 @@ def main():
     config.update(settings)
 
     operation = os.getenv("WORKER_OPERATION", "scheduled").strip().lower()
+    if operation == "set-reel-limit":
+        # The dashboard setting is the worker's source of truth and overrides
+        # GitHub environment defaults. Sync the operator's configured limit to it.
+        requested_limit = int(os.getenv("MAX_RECENT_REELS", str(config.max_recent_reels)))
+        if not 0 <= requested_limit <= 50:
+            raise ValueError("MAX_RECENT_REELS must be between 0 and 50")
+        db.save_settings({"max_recent_reels": requested_limit})
+        print(f"Saved max_recent_reels={requested_limit} to the shared worker settings.")
+        return
     if operation == "stats":
         print_stats(settings)
         return
