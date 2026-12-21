@@ -40,6 +40,8 @@ jobs:
       WORKER_OPERATION: ${{ github.event.inputs.operation || 'scheduled' }}
       MAX_REPLIES_PER_CYCLE: "400"
       MAX_WORKER_ITEMS_PER_CYCLE: "400"
+      # Media are mixed posts/reels; scan enough entries to find 45 reels.
+      MAX_MEDIA_PER_CYCLE: "250"
       MAX_RECENT_REELS: "45"
       MAX_PUBLICATIONS_DAY: "6400"
       MAX_GEMINI_REQUESTS_DAY: "0"
