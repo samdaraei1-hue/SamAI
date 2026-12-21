@@ -3,6 +3,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from config import config
+from credentials import apply_saved_credentials
 from database import db
 from worker import worker
 
@@ -59,6 +60,7 @@ def print_stats(settings):
 def main():
     if not config.database_url.startswith(("postgres://", "postgresql://")):
         raise RuntimeError("A PostgreSQL DATABASE_URL secret is required")
+    apply_saved_credentials()
 
     settings = db.get_settings()
     if "comment_cutoff_date" not in settings:

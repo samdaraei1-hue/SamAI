@@ -170,6 +170,57 @@ async function saveSettings() {
   } catch (error) { note(error.message); }
 }
 
+const credentialLabels = {
+  gemini_api_key: 'Gemini اصلی', gemini_api_key_backup: 'Gemini پشتیبان',
+  instagram_access_token: 'توکن اینستاگرام', instagram_user_id: 'شناسه اینستاگرام',
+  facebook_page_id: 'شناسهٔ Facebook Page', facebook_page_access_token: 'توکن Facebook Page',
+  meta_app_secret: 'Meta App Secret', meta_webhook_verify_token: 'توکن تأیید وب‌هوک',
+};
+
+async function loadCredentials() {
+  try {
+    const data = await req('/api/credentials');
+    const noteBox = document.getElementById('credential-encryption-note');
+    noteBox.textContent = data.encryption_ready
+      ? 'رمزگذاری کلیدها آماده است.'
+      : 'برای فعال‌شدن این بخش، کلید اصلی رمزگذاری باید در محیط Vercel و GitHub تنظیم شود.';
+    const statusBox = document.getElementById('credential-status');
+    statusBox.innerHTML = Object.entries(credentialLabels).map(([key, label]) => {
+      const saved = Boolean(data.configured[key]);
+      return `<div><span>${esc(label)}: ${saved ? 'تنظیم‌شده' : 'تنظیم‌نشده'}</span>${saved ? `<button type="button" class="credential-clear" data-clear-credential="${key}">پاک‌کردن</button>` : ''}</div>`;
+    }).join('');
+    document.querySelectorAll('[data-clear-credential]').forEach(button => {
+      button.addEventListener('click', () => {
+        const marked = button.dataset.marked === 'true';
+        button.dataset.marked = String(!marked);
+        button.classList.toggle('marked', !marked);
+        button.textContent = marked ? 'پاک‌کردن' : 'علامت حذف';
+      });
+    });
+  } catch (error) { note(error.message); }
+}
+
+async function saveCredentials() {
+  try {
+    const values = {};
+    document.querySelectorAll('[data-credential]').forEach(input => {
+      if (input.value.trim()) values[input.dataset.credential] = input.value.trim();
+    });
+    const clear = [...document.querySelectorAll('[data-clear-credential][data-marked="true"]')]
+      .map(button => button.dataset.clearCredential);
+    if (!Object.keys(values).length && !clear.length) {
+      note('کلیدی وارد یا برای حذف انتخاب نشده است');
+      return;
+    }
+    if (clear.length && !confirm(`این موارد پاک شوند؟ ${clear.map(key => credentialLabels[key]).join('، ')}`)) return;
+    await req('/api/credentials', { method: 'PUT', body: JSON.stringify({ values, clear }) });
+    document.querySelectorAll('[data-credential]').forEach(input => { input.value = ''; });
+    note('کلیدها ذخیره شدند');
+    await loadCredentials();
+    await refresh();
+  } catch (error) { note(error.message); }
+}
+
 async function savePrompt(which) {
   try {
     const key = which === 'personality' ? 'personality' : 'think-tank-prompt';
@@ -331,7 +382,7 @@ function initInboxControls() {
 
 async function init() {
   initInboxControls(); switchInbox('comments');
-  await refresh(); await loadHistory(); await loadDirectMessages();
+  await refresh(); await loadCredentials(); await loadHistory(); await loadDirectMessages();
   setInterval(() => loadDirectMessages(), 15000);
   try {
     const prompts = await req('/api/prompts');

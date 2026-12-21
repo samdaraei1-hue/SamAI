@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from config import ROOT, config
+from credentials import apply_saved_credentials, credential_status, encryption_key_ready, save_credentials
 from database import db, normalize_timestamp
 from worker import worker
 
@@ -111,6 +112,7 @@ saved = db.get_settings()
 if saved:
     try: config.update(saved)
     except ValueError: pass
+apply_saved_credentials()
 if saved.get("comment_cutoff_date"):
     config.comment_cutoff_date = saved["comment_cutoff_date"]
 else:
@@ -273,6 +275,7 @@ def privacy_policy():
 
 @app.get("/api/status")
 def status():
+    apply_saved_credentials()
     worker_status = worker.status()
     saved_settings = db.get_settings()
     return {"worker": worker_status, "settings": config.public(), "usage_today": db.usage_today(),
@@ -283,6 +286,8 @@ def status():
             "webhooks_ready": bool(config.meta_app_secret and config.meta_webhook_verify_token),
             "worker_auth_ready": bool(config.worker_shared_secret),
             "dashboard_auth_ready": bool(config.dashboard_api_key),
+            "credentials": credential_status(),
+            "credentials_encryption_ready": encryption_key_ready(),
             "dm_audio_send_ready": bool(config.facebook_page_id and config.facebook_page_access_token),
             "ready": bool(config.instagram_token and config.instagram_user_id and config.gemini_api_key)}
 
@@ -293,6 +298,7 @@ def verify_instagram_webhook(
     challenge: str | None = Query(default=None, alias="hub.challenge"),
     verify_token: str | None = Query(default=None, alias="hub.verify_token"),
 ):
+    apply_saved_credentials()
     if not config.meta_webhook_verify_token:
         raise HTTPException(503, "Meta webhook verification is not configured")
     if mode == "subscribe" and verify_token and hmac.compare_digest(verify_token, config.meta_webhook_verify_token):
@@ -302,6 +308,7 @@ def verify_instagram_webhook(
 
 @app.post("/webhooks/instagram")
 async def receive_instagram_webhook(request: Request, background_tasks: BackgroundTasks):
+    apply_saved_credentials()
     if not config.meta_app_secret:
         raise HTTPException(503, "Meta webhook signature verification is not configured")
     content_length = request.headers.get("content-length")
@@ -756,6 +763,7 @@ def draft_direct_message(message_id: str):
 
 @app.post("/api/internal/worker/cycle")
 def internal_worker_cycle():
+    apply_saved_credentials()
     allowed, reason = db.meta_gate()
     if not allowed:
         raise HTTPException(423, f"Worker held by {reason}")
@@ -834,6 +842,29 @@ def settings(values: dict):
     except ValueError as exc: raise HTTPException(400, str(exc)) from None
     public = config.public(); db.save_settings(public)
     return public
+
+
+@app.get("/api/credentials")
+def get_credentials():
+    return {"configured": credential_status(), "encryption_ready": encryption_key_ready()}
+
+
+@app.put("/api/credentials")
+def put_credentials(data: dict):
+    values = data.get("values", {})
+    clear = data.get("clear", [])
+    if not isinstance(values, dict) or not isinstance(clear, list):
+        raise HTTPException(400, "Invalid credentials payload")
+    try:
+        configured = save_credentials(values, clear)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from None
+    from think_tank import think_tank
+    think_tank.client = None
+    think_tank._backup_client = None
+    return {"configured": configured, "saved": True}
 
 
 @app.put("/api/personality")

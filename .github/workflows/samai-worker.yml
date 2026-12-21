@@ -36,6 +36,7 @@ jobs:
       INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GEMINI_API_KEY_BACKUP: ${{ secrets.GEMINI_API_KEY_BACKUP }}
+      SAMAI_CREDENTIALS_MASTER_KEY: ${{ secrets.SAMAI_CREDENTIALS_MASTER_KEY }}
       # Supabase Cron is the only scheduler; this runner performs one bounded cycle.
       DRY_RUN: "false"
       AUTO_PUBLISH: "true"
