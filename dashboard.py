@@ -345,7 +345,7 @@ def _prepare_dm_burst_locked(message_id: str):
     if not trigger or trigger.get("status") != "received":
         return
     sender_id = trigger["sender_id"]
-    pending = db.pending_direct_message_batch(message_id, quiet_seconds=2, window_seconds=30, limit=10)
+    pending = db.pending_direct_message_batch(message_id, quiet_seconds=5, window_seconds=30, limit=10)
     if not pending:
         return
     pending_ids = [str(item["id"]) for item in pending]
