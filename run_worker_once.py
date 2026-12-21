@@ -92,7 +92,9 @@ def main():
 
     # The routine schedule consumes only webhook-enqueued work. Full media
     # discovery is reserved for one-off backlog recovery and manual repair.
-    discover = operation in {"catchup", "reconcile", "test-one"}
+    # The one-comment test targets work already in the database queue. Avoid a
+    # full media reconciliation here so the live test stays bounded and fast.
+    discover = operation in {"catchup", "reconcile"}
     reconcile_reels = operation == "scheduled"
     result = worker.cycle(discover=discover, reconcile_reels=reconcile_reels)
     mode = "full reconciliation" if discover else "webhook queue + recent Reels" if reconcile_reels else "webhook queue"
