@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Apply migration, install schedule, retry AI failures, process queue, or run one comment test
+        description: Run worker operations, including one broadcast-channel test message
         required: true
         type: choice
         options:
@@ -13,6 +13,7 @@ on:
           - install-scheduler
           - scheduled
           - test-one
+          - test-broadcast
           - set-reel-limit
           - catchup
           - reconcile
@@ -65,8 +66,11 @@ jobs:
       - name: Install Supabase 90-minute scheduler and run one catch-up
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.operation == 'install-scheduler'
         run: python install_supabase_cron.py
+      - name: Send one Instagram broadcast-channel test message
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.operation == 'test-broadcast'
+        run: python test_broadcast_channel.py
       - name: Process comments once
-        if: github.event_name != 'workflow_dispatch' || (github.event.inputs.operation != 'stats' && github.event.inputs.operation != 'install-scheduler' && github.event.inputs.operation != 'apply-migration' && github.event.inputs.operation != 'retry-value-errors')
+        if: github.event_name != 'workflow_dispatch' || (github.event.inputs.operation != 'stats' && github.event.inputs.operation != 'install-scheduler' && github.event.inputs.operation != 'apply-migration' && github.event.inputs.operation != 'retry-value-errors' && github.event.inputs.operation != 'test-broadcast')
         run: python run_worker_once.py
       - name: Print queue status
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.operation == 'stats'
